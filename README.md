@@ -72,11 +72,14 @@ The frontend obtains a flat graph in one request, lays it out with ELK, and disp
 - `app_user`: local application accounts; password hashes are Argon2id and may be absent for social-only accounts.
 - `user_identity`: Google/Facebook identities stored separately from application users.
 - `refresh_token`: hashes of rotating opaque refresh tokens and their session families.
-- `people`: one row per person, keyed to exactly one tree. Only `first_name` is required.
+- `people`: one canonical row per person. Only `first_name` is required.
+- `family_tree_people`: tree memberships for each person. A parent branch can show the same person, partners, and children in another tree without duplicating their profiles.
 - `parent_child_relationships`: directed edges; new links support **biological** or **adoptive** types and each child can have **at most two parents total**. Legacy step/other rows are kept readable for safe reconciliation but cannot be created or changed into unsupported types.
 - `partnerships`: logical undirected edges stored in canonical UUID order. `is_current` is symmetric and explicit; each person may participate in at most one current partnership, while existing migrated relationships safely remain non-current.
 
-Deleting a person removes their relationships but never deletes related people. Indexed flat graph data supports arbitrarily deep ancestry without recursive ORM objects or artificial generation limits.
+Removing a person from a tree removes their membership and relationships in that tree. The canonical profile and any relationships in other trees remain until its last membership is removed. Relationship endpoints must both belong to the same tree. Indexed flat graph data supports arbitrarily deep ancestry without recursive ORM objects or artificial generation limits.
+
+Tree owners can add a parent in a separate tree or move an existing parent branch into a new tree. A selected person card links to other accessible trees that contain their parents. Sharing remains independent for each tree, and editing a profile that appears in multiple trees requires ownership of all of those trees.
 
 ## API overview
 
@@ -86,6 +89,7 @@ Deleting a person removes their relationships but never deletes related people. 
 | `GET`, `PATCH`, `DELETE` | `/api/trees/{treeId}` | Read, rename, or delete a tree |
 | `POST`, `GET` | `/api/trees/{treeId}/people` | Create/list people; `?search=name` searches |
 | `GET`, `PATCH`, `DELETE` | `/api/trees/{treeId}/people/{personId}` | Person operations |
+| `POST` | `/api/trees/{treeId}/people/{personId}/parent-tree` | Create a separate tree for a parent or move the existing parent branch |
 | `POST`, `GET` | `/api/trees/{treeId}/parent-child-relationships` | Create/list edges; `?personId=` scopes results |
 | `DELETE` | `/api/trees/{treeId}/parent-child-relationships/{id}` | Remove a parent-child edge |
 | `POST`, `GET` | `/api/trees/{treeId}/partnerships` | Create/list partnerships; `?personId=` scopes results |
@@ -105,7 +109,7 @@ Create an account at `/register` or sign in at `/login`; successful password and
 
 The access token is an application-signed JWT with a default lifetime of 10 minutes. The frontend keeps it only in memory and sends it as a Bearer token. The refresh token is a random opaque value with a default lifetime of 30 days. It is stored only in an `HttpOnly`, `SameSite=Lax` cookie while PostgreSQL stores its SHA-256 hash. Every refresh rotates it; reuse of an old token revokes the complete token family. Browser reload restores the application session through `POST /api/auth/refresh` without localStorage or sessionStorage tokens.
 
-Public authentication endpoints are `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout`, and `GET /api/auth/providers`. `GET /api/auth/me`, guest-tree claim endpoints, and sharing configuration require a Bearer token. Tree endpoints also accept the guest cookie where guest ownership is supported. Cookie-authenticated state-changing requests use POST/PUT/PATCH/DELETE, `SameSite=Lax`, credentialed explicit-origin CORS, and reject a present `Origin` header unless it matches `ALLOWED_ORIGINS`. OAuth state validation remains managed by Spring Security.
+Public authentication endpoints are `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout`, and `GET /api/auth/providers`. `GET /api/auth/me`, guest-tree claim endpoints, and sharing configuration require a Bearer token. Tree endpoints also accept the guest cookie where guest ownership is supported. Cookie-authenticated state-changing requests use `SameSite=Lax` and credentialed explicit-origin CORS. API writes reject unlisted origins and browser requests with `Sec-Fetch-Site: cross-site` and no origin. OAuth state validation remains managed by Spring Security.
 
 For Google login, create OAuth/OIDC client credentials and set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Register this exact local callback URL:
 
@@ -121,7 +125,9 @@ http://localhost:8080/login/oauth2/code/facebook
 
 Social buttons remain hidden unless both values for that provider are present. Social success sets only the refresh cookie and redirects to `/auth/callback`; no access or refresh token is placed in a URL. If a provider returns an email already belonging to another account, automatic linking is refused and the user must first authenticate the existing account. Registration verification, forgotten-password recovery, and verified password changes use expiring single-use email tokens whose hashes are stored in PostgreSQL. Infrastructure-backed login rate limiting remains future production-hardening work.
 
-Authentication configuration is listed in `.env.example`: `JWT_SECRET`, `JWT_ISSUER`, `JWT_AUDIENCE`, `JWT_ACCESS_TOKEN_TTL`, `REFRESH_TOKEN_TTL`, `REFRESH_COOKIE_SECURE`, `FRONTEND_URL`, `ALLOWED_ORIGINS`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `FACEBOOK_CLIENT_ID`, and `FACEBOOK_CLIENT_SECRET`. Set a strong unique `JWT_SECRET` and `REFRESH_COOKIE_SECURE=true` in production. No social secrets have development defaults.
+Authentication settings and placeholder values are listed in `.env.example`. Local development generates a signing key on startup when `JWT_SECRET` is empty. Production requires a unique signing secret of at least 32 bytes and an HTTPS frontend URL, and uses secure cookies.
+
+Store production signing keys, database credentials, SMTP credentials, and OAuth client secrets in Koyeb Secrets and inject them into the backend environment at runtime. Vite embeds `VITE_*` settings in the browser bundle, so use that prefix only for public values. The pull-request workflow scans commits for secrets without publishing a report containing the matched values.
 
 ## Deployment — Koyeb + Neon
 
@@ -160,7 +166,6 @@ Required production configuration:
 | `JWT_AUDIENCE` | `family-tree-web` or a stable custom audience |
 | `JWT_ACCESS_TOKEN_TTL` | `10m` |
 | `REFRESH_TOKEN_TTL` | `30d` |
-| `REFRESH_COOKIE_SECURE` | `true` |
 | `FRONTEND_URL` | `https://<KOYEB_DOMAIN>` |
 | `ALLOWED_ORIGINS` | `https://<KOYEB_DOMAIN>` |
 | `MAIL_ENABLED` | `true` when SMTP is configured |
@@ -191,23 +196,24 @@ Keep `FRONTEND_URL=https://<KOYEB_DOMAIN>` so successful OAuth login returns to 
 
 ### Production limitations
 
-Koyeb's container filesystem is ephemeral. The existing upload implementation stores image files locally, so the `prod` profile disables new photo uploads rather than pretending those files are durable. Existing externally hosted photo URLs in PostgreSQL still render. Add S3-compatible external object storage before enabling production uploads; do not point `PHOTO_STORAGE_PATH` at the Koyeb filesystem.
+The production profile disables local photo uploads and downloads. Externally hosted HTTPS photo URLs still render. Local development photos are accessible to anyone with the file URL. Production uploads need persistent private object storage with authorization tied to tree access.
 
-Transactional email also requires an SMTP provider configured through the variables above; Koyeb and Neon do not supply an email relay. Without it, registration verification and password reset email cannot be delivered. Login rate limiting is not yet implemented and should be added before exposing the application to sustained hostile traffic.
+Transactional email requires an SMTP provider configured through the variables above. Add rate limits at the platform or gateway for login, registration, password reset, and verification resend. An edit-enabled public link is a credential. Revoke and recreate links issued before the change that restricted their visibility to owners.
 
 ### Build and inspect the production image locally
 
 ```bash
 docker build -t family-tree .
-docker run --rm -p 8080:8080 \
+docker compose up -d postgres
+local_jwt_secret=$(openssl rand -hex 32)
+docker run --rm --network familytree_default -p 127.0.0.1:8080:8080 \
   -e SPRING_PROFILES_ACTIVE=prod \
-  -e SPRING_DATASOURCE_URL='jdbc:postgresql://host.docker.internal:5432/family_tree?sslmode=disable' \
+  -e SPRING_DATASOURCE_URL='jdbc:postgresql://postgres:5432/family_tree' \
   -e SPRING_DATASOURCE_USERNAME=family_tree \
   -e SPRING_DATASOURCE_PASSWORD=family_tree \
-  -e JWT_SECRET='replace-with-at-least-32-random-bytes' \
-  -e FRONTEND_URL='http://localhost:8080' \
+  -e JWT_SECRET="$local_jwt_secret" \
+  -e FRONTEND_URL='https://localhost:8080' \
   -e ALLOWED_ORIGINS='http://localhost:8080' \
-  -e REFRESH_COOKIE_SECURE=false \
   -e MAIL_ENABLED=false \
   family-tree
 ```

@@ -1,33 +1,37 @@
-import type { FormEvent } from 'react'
+import { type FormEvent } from 'react'
 import { fullName } from '../api'
 import { useI18n } from '../i18n'
 import type { Person } from '../types'
 import { Modal } from './Modal'
 
 interface TreeNameDialogProps {
-  mode: 'create' | 'rename'
+  mode: 'create' | 'rename' | 'start-parent-branch'
   value: string
   pending?: boolean
   error?: string | null
   onChange: (value: string) => void
   onClose: () => void
   onSubmit: () => void
+  onContinueHere?: () => void
 }
 
-export function TreeNameDialog({ mode, value, pending, error, onChange, onClose, onSubmit }: TreeNameDialogProps) {
+export function TreeNameDialog({ mode, value, pending, error, onChange, onClose, onSubmit, onContinueHere }: TreeNameDialogProps) {
   const { t } = useI18n()
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (value.trim()) onSubmit()
+    if (value.trim() && !pending) onSubmit()
   }
+  const title = mode === 'rename' ? t('renameTree') : t('newTree').replace('+ ', '')
   return (
-    <Modal title={mode === 'create' ? t('newTree').replace('+ ', '') : t('renameTree')} onClose={onClose}>
+    <Modal title={title} onClose={onClose}>
       <form className="tree-name-form" onSubmit={submit}>
+        {mode === 'start-parent-branch' && <p>{t('startParentBranchHelp')}</p>}
         <label>{t('treeName')}<input autoFocus maxLength={200} value={value} onChange={(event) => onChange(event.target.value)} /></label>
         {error && <p className="form-error">{error}</p>}
         <footer>
           <button type="button" className="quiet" onClick={onClose}>{t('cancel')}</button>
-          <button className="primary" disabled={!value.trim() || pending}>{mode === 'create' ? t('createTree') : t('saveTreeName')}</button>
+          {onContinueHere && <button type="button" className="quiet" disabled={pending} onClick={onContinueHere}>{t('addParentHere')}</button>}
+          <button className="primary" disabled={!value.trim() || pending}>{mode === 'rename' ? t('saveTreeName') : t('createTree')}</button>
         </footer>
       </form>
     </Modal>

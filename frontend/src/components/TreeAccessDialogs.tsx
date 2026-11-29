@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { api } from '../api'
+import { ApiRequestError } from '../authClient'
 import { useI18n } from '../i18n'
-import type { FamilyTree, TreeMemberInput, TreePermission, TreeSharing, UUID } from '../types'
+import type { FamilyTree, TreeMemberInput, TreePermission, TreePublicLink, TreeSharing, UUID } from '../types'
 import { Modal } from './Modal'
-import { PlusIcon, TrashIcon } from './Icons'
+import { useToast } from './Toast'
+import { CopyIcon, PlusIcon, TrashIcon } from './Icons'
 
 export function GuestTreeClaimDialog({ trees, onClose, onClaim }: {
   trees: FamilyTree[]
@@ -17,7 +19,7 @@ export function GuestTreeClaimDialog({ trees, onClose, onClaim }: {
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setBusy(true); setError(null)
-    try { await onClaim([...selected]) } catch (caught) { setError(caught instanceof Error ? caught.message : t('unexpectedError')); setBusy(false) }
+    try { await onClaim([...selected]) } catch (caught) { setError(caught instanceof ApiRequestError && caught.code === 'SHARING_LINKS_CHANGED' ? t('sharingLinksChanged') : caught instanceof Error ? caught.message : t('unexpectedError')); setBusy(false) }
   }
   return <Modal title={t('claimGuestTrees')} onClose={onClose}>
     <form className="tree-access-form" onSubmit={submit}>
@@ -38,8 +40,10 @@ export function GuestTreeClaimDialog({ trees, onClose, onClaim }: {
 
 export function TreeSharingDialog({ tree, onClose }: { tree: FamilyTree; onClose: () => void }) {
   const { t } = useI18n()
+  const showToast = useToast()
   const [settings, setSettings] = useState<TreeSharing | null>(null)
-  const [publicPermission, setPublicPermission] = useState<TreePermission | null>(null)
+  const [links, setLinks] = useState<TreePublicLink[]>([])
+  const [linkToDelete, setLinkToDelete] = useState<TreePublicLink | null>(null)
   const [members, setMembers] = useState<Array<TreeMemberInput & { displayName?: string | null }>>([])
   const [newEmail, setNewEmail] = useState('')
   const [newPermission, setNewPermission] = useState<TreePermission>('VIEW')
@@ -48,7 +52,7 @@ export function TreeSharingDialog({ tree, onClose }: { tree: FamilyTree; onClose
 
   const applySettings = (value: TreeSharing) => {
     setSettings(value)
-    setPublicPermission(value.publicPermission)
+    setLinks(value.publicLinks)
     setMembers(value.members.map((member) => ({ email: member.email, permission: member.permission, displayName: member.displayName })))
   }
 
@@ -56,6 +60,34 @@ export function TreeSharingDialog({ tree, onClose }: { tree: FamilyTree; onClose
     void api.getSharing(tree.id).then(applySettings)
       .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : t('unexpectedError')))
   }, [t, tree.id])
+
+  const hasUnsavedChanges = settings !== null && (
+    Boolean(newEmail.trim()) ||
+    links.length !== settings.publicLinks.length ||
+    links.some(({ id, enabled, permission }, index) => {
+      const original = settings.publicLinks[index]
+      return original.id !== id || original.enabled !== enabled || original.permission !== permission
+    }) ||
+    members.length !== settings.members.length ||
+    members.some(({ email, permission }, index) => {
+      const original = settings.members[index]
+      return original.email !== email || original.permission !== permission
+    })
+  )
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return
+    return showToast(t('unsavedSharingChanges'), { tone: 'info', persistent: true })
+  }, [hasUnsavedChanges, showToast, t])
+
+  const copyLink = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url)
+      showToast(t('linkCopied'))
+    } catch {
+      showToast(t('copyLinkFailed'), { tone: 'error' })
+    }
+  }
 
   const addMember = () => {
     const email = newEmail.trim()
@@ -70,30 +102,69 @@ export function TreeSharingDialog({ tree, onClose }: { tree: FamilyTree; onClose
   }
 
   const save = async (event: FormEvent) => {
-    event.preventDefault(); setBusy(true); setError(null)
+    event.preventDefault()
+    if (!settings || busy || !hasUnsavedChanges) return
+    setBusy(true); setError(null)
     const pendingEmail = newEmail.trim()
     const submittedMembers = pendingEmail
       ? [...members.filter((member) => member.email.toLowerCase() !== pendingEmail.toLowerCase()), { email: pendingEmail, permission: newPermission }]
       : members
     try {
-      const value = await api.updateSharing(tree.id, publicPermission, submittedMembers.map(({ email, permission }) => ({ email, permission })))
-      applySettings(value); setNewEmail(''); setNewPermission('VIEW'); setBusy(false)
-    } catch (caught) { setError(caught instanceof Error ? caught.message : t('unexpectedError')); setBusy(false) }
+      const value = await api.updateSharing(tree.id, links.map(({ id, permission, enabled }) => ({ id, permission, enabled })), settings.publicLinks, submittedMembers.map(({ email, permission }) => ({ email, permission })))
+      applySettings(value); setNewEmail(''); setNewPermission('VIEW'); showToast(t('sharingSaved')); setBusy(false)
+    } catch (caught) { setError(caught instanceof ApiRequestError && caught.code === 'SHARING_LINKS_CHANGED' ? t('sharingLinksChanged') : caught instanceof Error ? caught.message : t('unexpectedError')); setBusy(false) }
   }
-  const deletePublicLink = async () => {
+  const addPublicLink = async () => {
+    if (!settings || busy) return
     setBusy(true); setError(null)
-    try { applySettings(await api.deletePublicLink(tree.id)) } catch (caught) { setError(caught instanceof Error ? caught.message : t('unexpectedError')) } finally { setBusy(false) }
+    try {
+      const link = await api.createPublicLink(tree.id)
+      setSettings((current) => current && { ...current, publicLinks: [...current.publicLinks, link] })
+      setLinks((current) => [...current, link])
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : t('unexpectedError'))
+    } finally { setBusy(false) }
   }
-  const publicUrl = settings?.publicShareId ? `${window.location.origin}/shared/${settings.publicShareId}` : null
-
-  return <Modal title={t('shareTree')} onClose={onClose}>
+  return <>
+  <Modal title={t('shareTree')} onClose={onClose} wide inert={Boolean(linkToDelete)}>
     <form className="tree-access-form" onSubmit={save}>
       <p>{t('shareTreeHelp')}</p>
       <section className="sharing-section">
-        <label className="sharing-channel-toggle"><input type="checkbox" checked={publicPermission !== null} onChange={(event) => setPublicPermission(event.target.checked ? 'VIEW' : null)} /><span><strong>{t('publicTree')}</strong><small>{t('publicTreeHelp')}</small></span></label>
-        {publicPermission && <label className="sharing-permission">{t('linkPermission')}<select value={publicPermission} onChange={(event) => setPublicPermission(event.target.value as TreePermission)}><option value="VIEW">{t('viewPermission')}</option><option value="EDIT">{t('editPermission')}</option></select></label>}
-        {publicPermission && !publicUrl && <small className="sharing-hint">{t('publicLinkCreatedAfterSave')}</small>}
-        {publicUrl && <div className="public-link"><label>{t('publicLink')}<input readOnly value={publicUrl} /></label><div className="public-link-actions"><button type="button" className="quiet" onClick={() => void navigator.clipboard?.writeText(publicUrl)}>{t('copyLink')}</button><button type="button" className="icon-button public-link-delete" disabled={busy} onClick={() => void deletePublicLink()} aria-label={t('deletePublicLink')} title={t('deletePublicLink')}><TrashIcon /></button></div></div>}
+        <header><div><strong>{t('publicTree')}</strong><small>{t('publicTreeHelp')}</small></div></header>
+        {links.map((link, index) => {
+          const url = `${window.location.origin}/shared/${link.id}`
+          const number = String(index + 1)
+          return <div className="sharing-link-row" key={link.id}>
+            <div className="public-link-header">
+              <label htmlFor={`share-url-${link.id}`}>{t('numberedPublicLink', { number })}</label>
+              <div className="public-link-actions">
+                <label className="public-link-toggle" data-tooltip={t(link.enabled ? 'publicLinkActive' : 'publicLinkInactive')}>
+                  <input type="checkbox" aria-label={t('publicLinkActive')} checked={link.enabled} disabled={busy} onChange={(event) => {
+                    const enabled = event.target.checked
+                    setLinks((current) => current.map((item) => item.id === link.id ? { ...item, enabled } : item))
+                  }} />
+                  <span className="public-link-switch" aria-hidden="true" />
+                </label>
+                <button type="button" className="icon-button public-link-delete" disabled={busy}
+                  aria-label={`${t('deletePublicLink')} ${number}`} data-tooltip={t('deletePublicLink')}
+                  onClick={() => setLinkToDelete(link)}><TrashIcon /></button>
+              </div>
+            </div>
+            <div className="public-link">
+              <div className="public-link-url" data-inactive={!link.enabled}>
+                <input id={`share-url-${link.id}`} readOnly value={url} data-tooltip={url} />
+                <button type="button" className="icon-button" aria-label={t('copyLink')} data-tooltip={t('copyLink')}
+                  onClick={() => { void copyLink(url) }}><CopyIcon /></button>
+              </div>
+              <select aria-label={t('linkPermission')} value={link.permission} disabled={busy} onChange={(event) => {
+                const permission = event.target.value as TreePermission
+                setLinks((current) => current.map((item) => item.id === link.id ? { ...item, permission } : item))
+              }}><option value="VIEW">{t('viewPermission')}</option><option value="EDIT">{t('editPermission')}</option></select>
+            </div>
+          </div>
+        })}
+        {links.length > 0 && <small className="sharing-hint">{t('existingLinkPermissionHelp')}</small>}
+        <button type="button" className="quiet add-public-link" disabled={busy || !settings} onClick={() => { void addPublicLink() }}><PlusIcon />{t('addPublicLink')}</button>
       </section>
       <section className="sharing-section">
         <header><div><strong>{t('allowedUsers')}</strong><small>{t('allowedUsersHelp')}</small></div></header>
@@ -101,7 +172,20 @@ export function TreeSharingDialog({ tree, onClose }: { tree: FamilyTree; onClose
         {members.length > 0 && <div className="shared-user-list">{members.map((member) => <div className="shared-user-row" key={member.email.toLowerCase()}><span><strong>{member.displayName || member.email}</strong>{member.displayName && <small>{member.email}</small>}</span><select aria-label={`${t('userPermission')}: ${member.email}`} value={member.permission} onChange={(event) => setMembers((current) => current.map((candidate) => candidate.email === member.email ? { ...candidate, permission: event.target.value as TreePermission } : candidate))}><option value="VIEW">{t('viewPermission')}</option><option value="EDIT">{t('editPermission')}</option></select><button type="button" className="icon-button" onClick={() => setMembers((current) => current.filter((candidate) => candidate.email !== member.email))} aria-label={`${t('removeUser')}: ${member.email}`}><TrashIcon /></button></div>)}</div>}
       </section>
       {error && <p className="form-error">{error}</p>}
-      <footer><button type="button" className="quiet" onClick={onClose}>{t('close')}</button><button className="primary" disabled={busy || settings === null}>{busy ? t('saving') : t('saveSharing')}</button></footer>
+      <footer><button type="button" className="quiet" onClick={onClose}>{t('close')}</button><button className="primary" disabled={busy || !hasUnsavedChanges}>{busy ? t('saving') : t('saveSharing')}</button></footer>
     </form>
   </Modal>
+  {linkToDelete && <Modal title={t('deletePublicLink')} onClose={() => setLinkToDelete(null)}>
+    <div className="confirmation-dialog">
+      <p>{t('deletePublicLinkConfirm')}</p>
+      <footer>
+        <button type="button" className="quiet" autoFocus onClick={() => setLinkToDelete(null)}>{t('cancel')}</button>
+        <button type="button" className="danger-button" onClick={() => {
+          setLinks((current) => current.filter((link) => link.id !== linkToDelete.id))
+          setLinkToDelete(null)
+        }}>{t('deletePublicLink')}</button>
+      </footer>
+    </div>
+  </Modal>}
+  </>
 }

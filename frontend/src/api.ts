@@ -1,4 +1,4 @@
-import type { FamilyGraph, FamilyTree, ParentChildRelationship, Partnership, PartnershipType, Person, PersonInput, RelationshipType, TreeMemberInput, TreePermission, TreeSharing, UUID } from './types'
+import type { CreateParentTreeInput, FamilyGraph, FamilyTree, ParentChildRelationship, Partnership, PartnershipType, Person, PersonInput, RelationshipType, TreeMemberInput, TreePermission, TreeSharing, UUID } from './types'
 import { apiBaseUrl, authenticatedRequest as request, publicRequest } from './authClient'
 
 export const api = {
@@ -11,6 +11,12 @@ export const api = {
   createPerson: (treeId: UUID, input: PersonInput) => request<Person>(`/api/trees/${treeId}/people`, { method: 'POST', body: JSON.stringify(input) }),
   updatePerson: (treeId: UUID, personId: UUID, input: PersonInput) => request<Person>(`/api/trees/${treeId}/people/${personId}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deletePerson: (treeId: UUID, personId: UUID) => request<void>(`/api/trees/${treeId}/people/${personId}`, { method: 'DELETE' }),
+  removeSelectedPeople: (treeId: UUID, personIds: UUID[]) =>
+    request<void>(`/api/trees/${treeId}/people/selection/remove`, { method: 'POST', body: JSON.stringify({ personIds }) }),
+  createTreeFromSelection: (treeId: UUID, personIds: UUID[], name: string, removeFromSource: boolean) =>
+    request<FamilyTree>(`/api/trees/${treeId}/people/selection/new-tree`, { method: 'POST', body: JSON.stringify({ personIds, name, removeFromSource }) }),
+  createParentTree: (treeId: UUID, personId: UUID, input: CreateParentTreeInput) =>
+    request<FamilyTree>(`/api/trees/${treeId}/people/${personId}/parent-tree`, { method: 'POST', body: JSON.stringify(input) }),
   uploadPhoto: async (treeId: UUID, file: File) => {
     const body = new FormData()
     body.append('file', file)
@@ -18,10 +24,12 @@ export const api = {
   },
   createParentChild: (treeId: UUID, parentId: UUID, childId: UUID, relationshipType: RelationshipType) =>
     request<ParentChildRelationship>(`/api/trees/${treeId}/parent-child-relationships`, { method: 'POST', body: JSON.stringify({ parentId, childId, relationshipType }) }),
+  updateParentChild: (treeId: UUID, relationshipId: UUID, relationshipType: RelationshipType) =>
+    request<ParentChildRelationship>(`/api/trees/${treeId}/parent-child-relationships/${relationshipId}`, { method: 'PATCH', body: JSON.stringify({ relationshipType }) }),
   deleteParentChild: (treeId: UUID, relationshipId: UUID) => request<void>(`/api/trees/${treeId}/parent-child-relationships/${relationshipId}`, { method: 'DELETE' }),
   createPartnership: (treeId: UUID, person1Id: UUID, person2Id: UUID, partnershipType: PartnershipType, copyChildrenFromPersonId?: UUID, sharedChildIds?: UUID[], isCurrent = false) =>
     request<Partnership>(`/api/trees/${treeId}/partnerships`, { method: 'POST', body: JSON.stringify({ person1Id, person2Id, partnershipType, copyChildrenFromPersonId, sharedChildIds, isCurrent }) }),
-  updatePartnership: (treeId: UUID, partnership: Partnership, partnershipType: PartnershipType) =>
+  updatePartnership: (treeId: UUID, partnership: Partnership, partnershipType: PartnershipType, isCurrent: boolean) =>
     request<Partnership>(`/api/trees/${treeId}/partnerships/${partnership.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
@@ -30,17 +38,15 @@ export const api = {
         partnershipType,
         startDate: partnership.startDate,
         endDate: partnership.endDate,
-        isCurrent: partnership.isCurrent,
+        isCurrent,
       }),
     }),
-  setCurrentPartner: (treeId: UUID, personId: UUID, partnerId: UUID | null) =>
-    request<Partnership[]>(`/api/trees/${treeId}/people/${personId}/current-partner`, { method: 'PATCH', body: JSON.stringify({ partnerId }) }),
   deletePartnership: (treeId: UUID, partnershipId: UUID) => request<void>(`/api/trees/${treeId}/partnerships/${partnershipId}`, { method: 'DELETE' }),
   previewGuestTrees: (treeIds: UUID[]) => request<FamilyTree[]>('/api/trees/claim-preview', { method: 'POST', body: JSON.stringify({ treeIds }) }),
   claimGuestTrees: (treeIds: UUID[]) => request<FamilyTree[]>('/api/trees/claim', { method: 'POST', body: JSON.stringify({ treeIds }) }),
   getSharing: (treeId: UUID) => request<TreeSharing>(`/api/trees/${treeId}/sharing`),
-  updateSharing: (treeId: UUID, publicPermission: TreePermission | null, members: TreeMemberInput[]) => request<TreeSharing>(`/api/trees/${treeId}/sharing`, { method: 'PUT', body: JSON.stringify({ publicPermission, members }) }),
-  deletePublicLink: (treeId: UUID) => request<TreeSharing>(`/api/trees/${treeId}/sharing/public-link`, { method: 'DELETE' }),
+  createPublicLink: (treeId: UUID) => request<import('./types').TreePublicLink>(`/api/trees/${treeId}/sharing/public-links`, { method: 'POST' }),
+  updateSharing: (treeId: UUID, publicLinks: import('./types').TreePublicLinkInput[], publicLinkSnapshot: import('./types').TreePublicLink[], members: TreeMemberInput[]) => request<TreeSharing>(`/api/trees/${treeId}/sharing`, { method: 'PUT', body: JSON.stringify({ publicLinks, publicLinkSnapshot, members }) }),
 }
 
 const GUEST_TREE_IDS_KEY = 'family-tree-guest-tree-ids'
@@ -69,6 +75,16 @@ export const guestApi: typeof api = {
   },
   createTree: async (name) => {
     const tree = await api.createTree(name)
+    rememberGuestTree(tree.id)
+    return tree
+  },
+  createParentTree: async (treeId, personId, input) => {
+    const tree = await api.createParentTree(treeId, personId, input)
+    rememberGuestTree(tree.id)
+    return tree
+  },
+  createTreeFromSelection: async (treeId, personIds, name, removeFromSource) => {
+    const tree = await api.createTreeFromSelection(treeId, personIds, name, removeFromSource)
     rememberGuestTree(tree.id)
     return tree
   },

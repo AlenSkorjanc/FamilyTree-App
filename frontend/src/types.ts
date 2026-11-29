@@ -14,7 +14,9 @@ export type TreeVisibility = 'PRIVATE' | 'RESTRICTED' | 'PUBLIC'
 export type TreePermission = 'VIEW' | 'EDIT'
 export interface TreeMember { userId: UUID; email: string; displayName: string | null; permission: TreePermission }
 export interface TreeMemberInput { email: string; permission: TreePermission }
-export interface TreeSharing { visibility: TreeVisibility; publicShareId: UUID | null; publicPermission: TreePermission | null; members: TreeMember[] }
+export interface TreePublicLink { id: UUID; permission: TreePermission; enabled: boolean }
+export interface TreePublicLinkInput { id?: UUID; permission: TreePermission; enabled: boolean }
+export interface TreeSharing { visibility: TreeVisibility; publicLinks: TreePublicLink[]; members: TreeMember[] }
 
 export interface Person {
   id: UUID
@@ -64,8 +66,17 @@ export interface FamilyGraph {
   people: Person[]
   parentChildRelationships: ParentChildRelationship[]
   partnerships: Partnership[]
+  parentTreeLinks?: ParentTreeLink[]
 }
 
+export interface ParentTreeLink { personId: UUID; treeId: UUID; treeName: string }
+export interface CreateParentTreeInput {
+  name: string
+  parent?: PersonInput
+  existingParentId?: UUID
+  relationshipType?: RelationshipType
+  seedOnly?: boolean
+}
 export interface ApiError {
   status?: number
   code?: string

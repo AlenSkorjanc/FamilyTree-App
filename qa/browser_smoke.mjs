@@ -8,6 +8,19 @@ const { chromium } = requireFrontend('playwright')
 const ROOT = 'http://127.0.0.1:8080'
 const results = []
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-sandbox'] })
+const headerStyle = (page) => page.locator('.topbar').evaluate((header) => {
+  const style = getComputedStyle(header)
+  const logo = header.querySelector('.header-logo')
+  const title = header.querySelector('.header-app-name')
+  return {
+    height: style.height,
+    background: style.backgroundColor,
+    border: style.borderBottom,
+    padding: style.paddingInline,
+    logoWidth: logo.getBoundingClientRect().width,
+    titleSize: getComputedStyle(title).fontSize,
+  }
+})
 const run = async (name, fn) => {
   try {
     await fn()
@@ -48,6 +61,19 @@ try {
     }
     await page.setViewportSize({width:1366,height:900})
   })
+  let welcomeHeaderStyle
+  await run('Welcome, sign-in and registration share the desktop header style', async () => {
+    welcomeHeaderStyle = await headerStyle(page)
+    const authPage = await context.newPage()
+    try {
+      for (const route of ['/login', '/register']) {
+        await authPage.goto(ROOT + route)
+        assert.deepEqual(await headerStyle(authPage), welcomeHeaderStyle)
+      }
+    } finally {
+      await authPage.close()
+    }
+  })
   await run('Guest tree creation through actual UI', async () => {
     await page.getByPlaceholder('Tree name, e.g. The Novak Family').fill('QA browser regression')
     await page.getByRole('button', {name:'Create family tree'}).click()
@@ -58,6 +84,9 @@ try {
     assert.ok(ids.every(id => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id)))
   })
   const treeUrl = page.url()
+  await run('The tree uses the same desktop header as the welcome page', async () => {
+    assert.deepEqual(await headerStyle(page), welcomeHeaderStyle)
+  })
   await run('Browser refresh preserves guest tree', async () => {
     await page.reload({waitUntil:'domcontentloaded'})
     await page.getByRole('heading',{name:'Your tree is ready'}).waitFor({timeout:15000})
@@ -149,7 +178,7 @@ try {
     await mp.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
     await mp.waitForFunction(() => window.scrollY > 0)
     const formBounds = await mp.locator('.welcome form').boundingBox()
-    const bottomActions = await mp.locator('.welcome-actions').boundingBox()
+    const bottomActions = await mp.locator('.topbar-controls').boundingBox()
     assert.ok(formBounds && bottomActions && formBounds.y >= -1 &&
         formBounds.y + formBounds.height <= bottomActions.y + 1,
       'Welcome form must remain reachable above the fixed bottom actions on short mobile screens: ' +

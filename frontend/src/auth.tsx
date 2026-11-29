@@ -80,12 +80,14 @@ export function useAuth() {
   return value
 }
 
-export function navigate(path: string, replace = false) {
-  if (replace) window.history.replaceState(null, '', path)
-  else window.history.pushState(null, '', path)
+export function navigate(path: string, replace = false, state: Record<string, unknown> | null = null) {
+  if (replace) window.history.replaceState(state, '', path)
+  else window.history.pushState(state, '', path)
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
 export function safeReturnTarget(value: string | null): string {
-  return value?.startsWith('/') && !value.startsWith('//') ? value : '/'
+  if (!value?.startsWith('/') || /^\/[\/\\]/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) return '/'
+  const target = new URL(value, window.location.origin)
+  return target.origin === window.location.origin ? `${target.pathname}${target.search}${target.hash}` : '/'
 }

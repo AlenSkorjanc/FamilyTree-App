@@ -1,6 +1,6 @@
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 import { fullName, resolvePhotoUrl } from '../api'
-import type { Person } from '../types'
+import type { ParentTreeLink, Person } from '../types'
 import { useI18n } from '../i18n'
 import type { RelativeKind } from './RelativeDialog'
 import { CopyIcon } from './Icons'
@@ -13,6 +13,8 @@ export type PersonNodeData = {
   canAddParent?: boolean
   joinedPartnerLeft?: boolean
   joinedPartnerRight?: boolean
+  parentTreeLinks?: ParentTreeLink[]
+  onOpenParentTree?: (link: ParentTreeLink) => void
 }
 export type PersonFlowNode = Node<PersonNodeData, 'person'>
 
@@ -57,6 +59,12 @@ export function PersonNode({ data, selected }: NodeProps<PersonFlowNode>) {
             {t(kind === 'parent' ? 'quickParent' : kind === 'partner' ? 'quickPartner' : 'quickChild')}
           </button>
         ))}
+      </div>}
+      {selected && data.onOpenParentTree && !!data.parentTreeLinks?.length && <div className="node-quick-add node-tree-links nodrag nowheel">
+        {data.parentTreeLinks.map((link) => <button type="button" key={link.treeId} onClick={(event) => {
+          event.stopPropagation()
+          data.onOpenParentTree?.(link)
+        }}>{t('openParentTree', { name: link.treeName })}</button>)}
       </div>}
       <Handle type="source" position={Position.Bottom} id="partner-bottom-source" />
       <Handle type="target" position={Position.Bottom} id="partner-bottom-target" />

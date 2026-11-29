@@ -49,7 +49,9 @@ def expect(method, path, codes, payload=None, opener=None, headers=None):
     return body, response_headers
 
 def client():
-    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookiejar.CookieJar()))
+    # This smoke suite reaches a disposable service over loopback HTTP.
+    policy = cookiejar.DefaultCookiePolicy(secure_protocols=("https", "wss", "http"))
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookiejar.CookieJar(policy)))
 
 def mailpit_messages():
     with urllib.request.urlopen(MAILPIT + "/api/v1/messages", timeout=10) as response:
@@ -67,7 +69,7 @@ def verification_token(email):
                 continue
             detail = mailpit_message(message.get("ID") or message.get("id"))
             body = detail.get("Text") or detail.get("HTML") or ""
-            match = re.search(r"/verify-email\?token=([A-Za-z0-9_-]+)", body)
+            match = re.search(r"/verify-email#token=([A-Za-z0-9_-]+)", body)
             if match:
                 return match.group(1)
         time.sleep(1)

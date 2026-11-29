@@ -4,6 +4,7 @@ import { useAuth } from './auth'
 import { ForgotPasswordPage, LoginPage, OAuthCallbackPage, RegisterPage, ResetPasswordPage, VerificationSentPage, VerifyEmailPage } from './components/AuthPages'
 import { useI18n } from './i18n'
 import { ProfilePage } from './components/ProfilePage'
+import { InformationPage } from './components/InformationPage'
 
 export function ApplicationRouter() {
   const { t } = useI18n()
@@ -25,6 +26,9 @@ export function ApplicationRouter() {
   if (path === '/reset-password') return <ResetPasswordPage />
   if (path === '/auth/callback') return <OAuthCallbackPage />
   if (path === '/profile') return <ProfilePage />
+  if (path === '/about') return <InformationPage page="about" />
+  if (path === '/donations') return <InformationPage page="donations" />
+  if (path === '/contact') return <InformationPage page="contact" />
   const publicShareId = path.match(/^\/shared\/([0-9a-f-]+)$/i)?.[1]
   if (publicShareId) return <App publicShareId={publicShareId} />
   return <App />

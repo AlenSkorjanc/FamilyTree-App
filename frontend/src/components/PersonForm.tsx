@@ -11,9 +11,9 @@ const emptyValues: PersonInput = {
   birthDate: null, deathDate: null, birthPlace: null, deathPlace: null, photoUrl: null, notes: null,
 }
 
-interface Props { person?: Person; initialValues?: Partial<PersonInput>; currentPhotoUrl?: string | null; emailField?: { value: string; onChange: (value: string) => void }; birthDatePickerAnchor?: string; submitLabel?: string; busy?: boolean; error?: string | null; autoFocusFirstField?: boolean; onSubmit: (input: PersonInput, photoFile?: File) => void; onCancel?: () => void }
+interface Props { person?: Person; initialValues?: Partial<PersonInput>; currentPhotoUrl?: string | null; emailField?: { value: string; onChange: (value: string) => void }; birthDatePickerAnchor?: string; submitLabel?: string; busy?: boolean; disabled?: boolean; error?: string | null; autoFocusFirstField?: boolean; onSubmit: (input: PersonInput, photoFile?: File) => void; onCancel?: () => void }
 
-export function PersonForm({ person, initialValues, currentPhotoUrl, emailField, birthDatePickerAnchor, submitLabel, busy, error, autoFocusFirstField = true, onSubmit, onCancel }: Props) {
+export function PersonForm({ person, initialValues, currentPhotoUrl, emailField, birthDatePickerAnchor, submitLabel, busy, disabled, error, autoFocusFirstField = true, onSubmit, onCancel }: Props) {
   const { t } = useI18n()
   const [photoFile, setPhotoFile] = useState<File>()
   const [additionalDetailsOpen, setAdditionalDetailsOpen] = useState(() => Boolean(person?.middleName || person?.maidenName || person?.deathDate || person?.deathPlace))
@@ -59,7 +59,7 @@ export function PersonForm({ person, initialValues, currentPhotoUrl, emailField,
       {error && <p className="form-error">{error}</p>}
       <footer>
         {onCancel && <button type="button" className="quiet" onClick={onCancel}>{t('cancel')}</button>}
-        <button className="primary" disabled={busy}>{busy ? t('saving') : submitLabel ?? t('savePerson')}</button>
+        <button className="primary" disabled={busy || disabled}>{busy ? t('saving') : submitLabel ?? t('savePerson')}</button>
       </footer>
     </form>
   )

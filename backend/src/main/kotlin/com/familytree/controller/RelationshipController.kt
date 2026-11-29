@@ -5,6 +5,7 @@ import com.familytree.dto.ParentChildResponse
 import com.familytree.dto.PartnershipRequest
 import com.familytree.dto.PartnershipResponse
 import com.familytree.dto.CurrentPartnerRequest
+import com.familytree.dto.UpdateParentChildRequest
 import com.familytree.service.RelationshipService
 import org.springframework.http.HttpStatus
 import org.springframework.web.bind.annotation.DeleteMapping
@@ -28,6 +29,13 @@ class RelationshipController(private val service: RelationshipService) {
 
     @GetMapping("/parent-child-relationships")
     fun listParentChild(@PathVariable treeId: UUID, @RequestParam(required = false) personId: UUID?): List<ParentChildResponse> = service.listParentChild(treeId, personId)
+
+    @PatchMapping("/parent-child-relationships/{relationshipId}")
+    fun updateParentChild(
+        @PathVariable treeId: UUID,
+        @PathVariable relationshipId: UUID,
+        @RequestBody request: UpdateParentChildRequest,
+    ): ParentChildResponse = service.updateParentChild(treeId, relationshipId, request.relationshipType)
 
     @DeleteMapping("/parent-child-relationships/{relationshipId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)

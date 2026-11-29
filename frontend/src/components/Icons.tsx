@@ -18,10 +18,6 @@ export function CloseIcon({ className }: IconProps) {
   return <svg className={iconClass(className)} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12M18 6 6 18" /></svg>
 }
 
-export function RemoveRelationshipIcon({ className }: IconProps) {
-  return <svg className={iconClass(className)} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9.5 14.5 5-5M7.5 17H6a4 4 0 0 1 0-8h3M16.5 7H18a4 4 0 0 1 0 8h-3" /><path d="m5 5 14 14" /></svg>
-}
-
 export function PlusIcon({ className }: IconProps) {
   return <svg className={iconClass(className)} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
 }
@@ -48,6 +44,10 @@ export function CheckIcon({ className }: IconProps) {
 
 export function FitViewIcon({ className }: IconProps) {
   return <svg className={iconClass(className)} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 4H4v4m12-4h4v4M8 20H4v-4m12 4h4v-4" /></svg>
+}
+
+export function RectangleSelectIcon({ className }: IconProps) {
+  return <svg className={iconClass(className)} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="5" width="16" height="14" rx="2" strokeDasharray="3 3" /></svg>
 }
 
 export function CalendarIcon({ className }: IconProps) {

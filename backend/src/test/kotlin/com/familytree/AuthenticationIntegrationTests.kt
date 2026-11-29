@@ -298,6 +298,18 @@ class AuthenticationIntegrationTests @Autowired constructor(
     }
 
     @Test
+    fun `cross-site writes without an origin are rejected before API processing`() {
+        mockMvc.perform(post("/api/trees").contentType(MediaType.APPLICATION_JSON)
+            .header("Sec-Fetch-Site", "cross-site").content("""{"name":"Guest family"}"""))
+            .andExpect(status().isForbidden)
+            .andExpect(jsonPath("$.code").value("INVALID_ORIGIN"))
+        mockMvc.perform(post("/api/auth/password/forgot").contentType(MediaType.APPLICATION_JSON)
+            .header("Sec-Fetch-Site", "cross-site").content("""{"email":"test@example.com"}"""))
+            .andExpect(status().isForbidden)
+            .andExpect(jsonPath("$.code").value("INVALID_ORIGIN"))
+    }
+
+    @Test
     fun `another user receives not found for every operation on an owned tree`() {
         val userA = register("owner@example.com", "correct-password").andReturn()
         val tokenA = accessToken(userA)
@@ -392,12 +404,17 @@ class AuthenticationIntegrationTests @Autowired constructor(
         mockMvc.perform(get("/api/trees/$treeId/graph").bearer(viewerToken))
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.tree.access").value("VIEWER"))
+            .andExpect(jsonPath("$.tree.publicShareId").doesNotExist())
+        mockMvc.perform(get("/api/trees").bearer(viewerToken))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$[0].publicShareId").doesNotExist())
         mockMvc.perform(post("/api/trees/$treeId/people").bearer(viewerToken).contentType(MediaType.APPLICATION_JSON).content("""{"firstName":"Blocked"}"""))
             .andExpect(status().isNotFound)
 
         mockMvc.perform(get("/api/trees/$treeId/graph").bearer(editorToken))
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.tree.access").value("EDITOR"))
+            .andExpect(jsonPath("$.tree.publicShareId").doesNotExist())
         mockMvc.perform(post("/api/trees/$treeId/people").bearer(editorToken).contentType(MediaType.APPLICATION_JSON).content("""{"firstName":"Editor person"}"""))
             .andExpect(status().isCreated)
 
@@ -408,6 +425,23 @@ class AuthenticationIntegrationTests @Autowired constructor(
             post("/api/trees/$treeId/people").header("X-Public-Share-Id", publicShareId)
                 .contentType(MediaType.APPLICATION_JSON).content("""{"firstName":"Link editor"}"""),
         ).andExpect(status().isCreated)
+
+        for ((permission, access) in listOf("VIEW" to "VIEWER", "EDIT" to "EDITOR")) {
+            mockMvc.perform(
+                put("/api/trees/$treeId/sharing").bearer(ownerToken).contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"publicPermission":"$permission","members":[{"email":"viewer@example.com","permission":"VIEW"},{"email":"editor@example.com","permission":"EDIT"}]}"""),
+            ).andExpect(status().isOk)
+                .andExpect(jsonPath("$.publicShareId").value(publicShareId))
+                .andExpect(jsonPath("$.publicPermission").value(permission))
+            mockMvc.perform(get("/api/public/trees/$publicShareId/graph"))
+                .andExpect(status().isOk).andExpect(jsonPath("$.tree.access").value(access))
+            if (permission == "VIEW") {
+                mockMvc.perform(
+                    post("/api/trees/$treeId/people").header("X-Public-Share-Id", publicShareId)
+                        .contentType(MediaType.APPLICATION_JSON).content("""{"firstName":"Blocked viewer"}"""),
+                ).andExpect(status().isNotFound)
+            }
+        }
 
         mockMvc.perform(
             delete("/api/trees/$treeId/sharing/public-link").bearer(ownerToken),
@@ -423,6 +457,85 @@ class AuthenticationIntegrationTests @Autowired constructor(
         ).andExpect(status().isOk).andExpect(jsonPath("$.visibility").value("PRIVATE"))
         mockMvc.perform(get("/api/trees/$treeId/graph").bearer(viewerToken)).andExpect(status().isNotFound)
         mockMvc.perform(get("/api/trees/$treeId/graph").bearer(editorToken)).andExpect(status().isNotFound)
+    }
+
+    @Test
+    fun `public links have independent permissions and can be revoked individually`() {
+        val owner = accessToken(register("multiple-links@example.com", "correct-password").andReturn())
+        val created = mockMvc.perform(post("/api/trees").bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"name":"Multiple links"}""")).andExpect(status().isCreated).andReturn()
+        val treeId = objectMapper.readTree(created.response.contentAsString)["id"].asText()
+        val sharing = "/api/trees/$treeId/sharing"
+        mockMvc.perform(post("$sharing/public-links")).andExpect(status().isUnauthorized)
+        val immediate = mockMvc.perform(post("$sharing/public-links").bearer(owner))
+            .andExpect(status().isCreated)
+            .andExpect(jsonPath("$.permission").value("VIEW"))
+            .andExpect(jsonPath("$.enabled").value(true))
+            .andReturn()
+        val immediateId = objectMapper.readTree(immediate.response.contentAsString)["id"].asText()
+        mockMvc.perform(get("/api/public/trees/$immediateId/graph")).andExpect(status().isOk)
+        mockMvc.perform(delete("$sharing/public-link").bearer(owner)).andExpect(status().isOk)
+        val result = mockMvc.perform(put(sharing).bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"publicLinkSnapshot":[],"publicLinks":[{"permission":"VIEW"},{"permission":"EDIT"}]}"""))
+            .andExpect(status().isOk).andExpect(jsonPath("$.publicLinks.length()").value(2)).andReturn()
+        val links = objectMapper.readTree(result.response.contentAsString)["publicLinks"]
+        val viewer = links.first { it["permission"].asText() == "VIEW" }["id"].asText()
+        val editor = links.first { it["permission"].asText() == "EDIT" }["id"].asText()
+        mockMvc.perform(get("/api/public/trees/$viewer/graph")).andExpect(jsonPath("$.tree.access").value("VIEWER"))
+        mockMvc.perform(get("/api/public/trees/$editor/graph")).andExpect(jsonPath("$.tree.access").value("EDITOR"))
+        mockMvc.perform(put(sharing).bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"publicLinkSnapshot":[],"publicLinks":[]}"""))
+            .andExpect(jsonPath("$.code").value("SHARING_LINKS_CHANGED"))
+        mockMvc.perform(put(sharing).bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"publicLinkSnapshot":$links,"publicLinks":[{"id":"$viewer","permission":"EDIT"}]}"""))
+            .andExpect(status().isOk).andExpect(jsonPath("$.publicLinks[0].id").value(viewer))
+        mockMvc.perform(get("/api/public/trees/$editor/graph")).andExpect(status().isNotFound)
+        mockMvc.perform(get("/api/public/trees/$viewer/graph")).andExpect(jsonPath("$.tree.access").value("EDITOR"))
+        mockMvc.perform(put(sharing).bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"publicLinks":[{"id":"$viewer","permission":"EDIT","enabled":false}]}"""))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.publicLinks[0].enabled").value(false))
+            .andExpect(jsonPath("$.visibility").value("PRIVATE"))
+        mockMvc.perform(get("/api/public/trees/$viewer/graph")).andExpect(status().isNotFound)
+        mockMvc.perform(get("/api/trees/$treeId/graph").header("X-Public-Share-Id", viewer)).andExpect(status().isNotFound)
+        mockMvc.perform(post("/api/trees/$treeId/people").header("X-Public-Share-Id", viewer)
+            .contentType(MediaType.APPLICATION_JSON).content("""{"firstName":"Blocked"}""")).andExpect(status().isNotFound)
+        mockMvc.perform(put(sharing).bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"publicLinks":[{"id":"$viewer","permission":"EDIT","enabled":true}]}"""))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.publicLinks[0].id").value(viewer))
+        mockMvc.perform(get("/api/public/trees/$viewer/graph")).andExpect(jsonPath("$.tree.access").value("EDITOR"))
+    }
+
+    @Test
+    fun `sharing the original tree does not expose a private parent tree or allow edits to its shared person`() {
+        val owner = accessToken(register("branch-owner@example.com", "correct-password").andReturn())
+        val editor = accessToken(register("branch-editor@example.com", "correct-password").andReturn())
+        fun id(result: MvcResult) = objectMapper.readTree(result.response.contentAsString)["id"].asText()
+        val source = id(mockMvc.perform(post("/api/trees").bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"name":"Main"}""")).andExpect(status().isCreated).andReturn())
+        val person = id(mockMvc.perform(post("/api/trees/$source/people").bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"firstName":"Simon"}""")).andExpect(status().isCreated).andReturn())
+        val branch = id(mockMvc.perform(post("/api/trees/$source/people/$person/parent-tree").bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"name":"Private branch","parent":{"firstName":"Parent"}}""")).andExpect(status().isCreated).andReturn())
+        val shared = mockMvc.perform(put("/api/trees/$source/sharing").bearer(owner).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"publicPermission":"EDIT","members":[{"email":"branch-editor@example.com","permission":"EDIT"}]}"""))
+            .andExpect(status().isOk).andReturn()
+        val shareId = objectMapper.readTree(shared.response.contentAsString)["publicShareId"].asText()
+
+        mockMvc.perform(get("/api/trees/$source/graph").bearer(owner))
+            .andExpect(jsonPath("$.parentTreeLinks[0].treeId").value(branch))
+        mockMvc.perform(get("/api/trees/$source/graph").bearer(editor))
+            .andExpect(jsonPath("$.parentTreeLinks.length()").value(0))
+        mockMvc.perform(get("/api/trees/$branch/graph").bearer(editor)).andExpect(status().isNotFound)
+        mockMvc.perform(get("/api/public/trees/$shareId/graph"))
+            .andExpect(jsonPath("$.parentTreeLinks.length()").value(0))
+        mockMvc.perform(patch("/api/trees/$source/people/$person").bearer(editor).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"firstName":"Unexpected change"}""")).andExpect(jsonPath("$.code").value("SHARED_PERSON_EDIT_REQUIRES_OWNER"))
+        mockMvc.perform(post("/api/trees/$source/people/$person/parent-tree").bearer(editor).contentType(MediaType.APPLICATION_JSON)
+            .content("""{"name":"Forbidden","parent":{"firstName":"Parent"}}""")).andExpect(status().isNotFound)
+        mockMvc.perform(get("/api/trees/$branch/people/$person").bearer(owner))
+            .andExpect(jsonPath("$.firstName").value("Simon"))
     }
 
     @Test

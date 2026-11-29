@@ -4,13 +4,21 @@ import com.familytree.domain.PartnershipType
 import com.familytree.domain.RelationshipType
 import com.familytree.domain.TreeVisibility
 import jakarta.validation.constraints.Email
+import jakarta.validation.Valid
 import jakarta.validation.constraints.NotBlank
+import jakarta.validation.constraints.NotEmpty
 import jakarta.validation.constraints.Size
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 
 data class CreateTreeRequest(@field:NotBlank @field:Size(max = 200) val name: String)
+data class TreePeopleSelection(@field:NotEmpty val personIds: Set<UUID>)
+data class CreateTreeFromSelectionRequest(
+    @field:NotBlank @field:Size(max = 200) val name: String,
+    @field:NotEmpty val personIds: Set<UUID>,
+    val removeFromSource: Boolean = false,
+)
 data class UpdateTreeRequest(@field:NotBlank @field:Size(max = 200) val name: String)
 enum class TreeAccess { OWNER, EDITOR, VIEWER, GUEST_OWNER }
 enum class TreePermission { VIEW, EDIT }
@@ -34,14 +42,19 @@ data class TreeMemberRequest(
 data class TreeSharingRequest(
     val publicPermission: TreePermission? = null,
     @field:Size(max = 100) val members: Set<TreeMemberRequest> = emptySet(),
+    val publicLinks: List<TreePublicLinkInput>? = null,
+    val publicLinkSnapshot: Set<TreePublicLinkInput>? = null,
 )
 
+data class TreePublicLinkInput(val id: UUID? = null, val permission: TreePermission, val enabled: Boolean = true)
+data class TreePublicLinkResponse(val id: UUID, val permission: TreePermission, val enabled: Boolean)
 data class TreeMemberResponse(val userId: UUID, val email: String, val displayName: String?, val permission: TreePermission)
 data class TreeSharingResponse(
     val visibility: TreeVisibility,
     val publicShareId: UUID?,
     val publicPermission: TreePermission?,
     val members: List<TreeMemberResponse>,
+    val publicLinks: List<TreePublicLinkResponse>,
 )
 
 data class PersonRequest(
@@ -82,6 +95,8 @@ data class ParentChildRequest(
     val relationshipType: RelationshipType = RelationshipType.BIOLOGICAL,
 )
 
+data class UpdateParentChildRequest(val relationshipType: RelationshipType)
+
 data class ParentChildResponse(
     val id: UUID,
     val treeId: UUID,
@@ -116,11 +131,22 @@ data class PartnershipResponse(
 
 data class CurrentPartnerRequest(val partnerId: UUID?)
 
+data class CreateParentTreeRequest(
+    @field:NotBlank @field:Size(max = 200) val name: String,
+    @field:Valid val parent: PersonRequest? = null,
+    val existingParentId: UUID? = null,
+    val relationshipType: RelationshipType = RelationshipType.BIOLOGICAL,
+    val seedOnly: Boolean = false,
+)
+
+data class ParentTreeLink(val personId: UUID, val treeId: UUID, val treeName: String)
+
 data class GraphResponse(
     val tree: TreeResponse,
     val people: List<PersonResponse>,
     val parentChildRelationships: List<ParentChildResponse>,
     val partnerships: List<PartnershipResponse>,
+    val parentTreeLinks: List<ParentTreeLink>,
 )
 
 data class PhotoUploadResponse(val photoUrl: String)

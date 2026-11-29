@@ -6,6 +6,14 @@
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+**/.npmrc
+**/.secrets
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
 *.iml
 *.log
 backend/.gradle

@@ -18,18 +18,18 @@ class AccountMailService(
     fun sendEmailVerification(email: String, token: String) = send(
         email,
         "Verify your Family Tree email",
-        "Verify your email address by opening this link:\n\n${authProperties.frontendUrl}/verify-email?token=$token\n\nThis link expires in 24 hours.",
+        "Verify your email address by opening this link:\n\n${authProperties.frontendUrl.trimEnd('/')}/verify-email#token=$token\n\nThis link expires in 24 hours.",
     )
 
     fun sendPasswordLink(email: String, token: String, requestedChange: Boolean) = send(
         email,
         if (requestedChange) "Confirm your Family Tree password change" else "Reset your Family Tree password",
-        "Choose a new password by opening this link:\n\n${authProperties.frontendUrl}/reset-password?token=$token\n\nThis link expires in 30 minutes. If you did not request this, you can ignore this email.",
+        "Choose a new password by opening this link:\n\n${authProperties.frontendUrl.trimEnd('/')}/reset-password#token=$token\n\nThis link expires in 30 minutes. If you did not request this, you can ignore this email.",
     )
 
     private fun send(to: String, subject: String, body: String) {
         if (!mailProperties.enabled) {
-            logger.warn("Account email delivery is disabled; no email was sent to {}", to)
+            logger.warn("Account email delivery is disabled")
             return
         }
         mailSender.send(SimpleMailMessage().apply {

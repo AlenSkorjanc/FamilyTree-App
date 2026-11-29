@@ -1,6 +1,8 @@
 package com.familytree.controller
 
 import com.familytree.dto.CreateTreeRequest
+import com.familytree.dto.CreateTreeFromSelectionRequest
+import com.familytree.dto.TreePeopleSelection
 import com.familytree.dto.TreeResponse
 import com.familytree.dto.UpdateTreeRequest
 import com.familytree.dto.ClaimGuestTreesRequest
@@ -8,6 +10,8 @@ import com.familytree.security.AuthenticatedUser
 import com.familytree.security.GuestSession
 import jakarta.servlet.http.HttpServletResponse
 import com.familytree.service.TreeService
+import com.familytree.service.PersonService
+import com.familytree.service.TreeSelectionService
 import jakarta.validation.Valid
 import org.springframework.http.HttpStatus
 import org.springframework.web.bind.annotation.DeleteMapping
@@ -27,6 +31,8 @@ class TreeController(
     private val service: TreeService,
     private val authenticatedUser: AuthenticatedUser,
     private val guestSession: GuestSession,
+    private val people: PersonService,
+    private val selection: TreeSelectionService,
 ) {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -53,4 +59,14 @@ class TreeController(
     @DeleteMapping("/{treeId}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     fun delete(@PathVariable treeId: UUID) = service.delete(treeId)
+
+    @PostMapping("/{treeId}/people/selection/remove")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    fun removeSelectedPeople(@PathVariable treeId: UUID, @Valid @RequestBody request: TreePeopleSelection) =
+        people.deleteSelection(treeId, request.personIds)
+
+    @PostMapping("/{treeId}/people/selection/new-tree")
+    @ResponseStatus(HttpStatus.CREATED)
+    fun createTreeFromSelection(@PathVariable treeId: UUID, @Valid @RequestBody request: CreateTreeFromSelectionRequest): TreeResponse =
+        selection.createFromSelection(treeId, request)
 }

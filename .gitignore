@@ -1,5 +1,14 @@
 .DS_Store
 .env
+.env.*
+!.env.example
+.npmrc
+.secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+backend/data/
 .idea/
 .vscode/
 *.iml

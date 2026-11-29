@@ -17,11 +17,12 @@ interface Props {
   busy?: boolean
   error?: string | null
   onClose: () => void
+  onCreateParentTree?: (name: string, parent: PersonInput | UUID, type: RelationshipType, photoFile?: File) => void
   onLink: (personId: UUID, type: RelationshipType | PartnershipType, secondParentId?: UUID, sharedChildIds?: UUID[], sharedChildrenSourceId?: UUID, isCurrent?: boolean) => void
   onCreate: (input: PersonInput, type: RelationshipType | PartnershipType, photoFile?: File, secondParentId?: UUID, sharedChildIds?: UUID[], isCurrent?: boolean) => void
 }
 
-export function RelativeDialog({ kind, selectedId, graph, busy, error, onClose, onLink, onCreate }: Props) {
+export function RelativeDialog({ kind, selectedId, graph, busy, error, onClose, onLink, onCreate, onCreateParentTree }: Props) {
   const selectedPerson = graph.people.find((person) => person.id === selectedId)
   const secondParentOptions = kind === 'child' ? graph.partnerships
     .filter((partnership) => partnership.person1Id === selectedId || partnership.person2Id === selectedId)
@@ -33,6 +34,8 @@ export function RelativeDialog({ kind, selectedId, graph, busy, error, onClose, 
   const [candidateId, setCandidateId] = useState('')
   const [type, setType] = useState<RelationshipType | PartnershipType>(kind === 'partner' ? 'PARTNERSHIP' : 'BIOLOGICAL')
   const [isCurrent, setCurrent] = useState(false)
+  const [separateTree, setSeparateTree] = useState(false)
+  const [parentTreeName, setParentTreeName] = useState('')
   const [secondParentId, setSecondParentId] = useState<UUID>(secondParentOptions.length === 1 ? secondParentOptions[0].id : '')
   const childrenFor = (parentId: UUID) => graph.parentChildRelationships
     .filter((relationship) => relationship.parentId === parentId)
@@ -63,6 +66,8 @@ export function RelativeDialog({ kind, selectedId, graph, busy, error, onClose, 
     setSharedChildIds(childrenFor(personId).filter((child) => canShareWith(child.id, selectedId)).map((child) => child.id))
   }
   const showLinkChildren = kind === 'partner' && type === 'PARTNERSHIP' && candidateChildren.length > 0
+  const useParentTree = kind === 'parent' && separateTree && !!onCreateParentTree
+  const missingTreeName = useParentTree && !parentTreeName.trim()
 
   return (
     <Modal title={title} onClose={onClose} wide>
@@ -75,6 +80,13 @@ export function RelativeDialog({ kind, selectedId, graph, busy, error, onClose, 
           {kind === 'partner' ? <><option value="PARTNERSHIP">{t('partnership')}</option><option value="MARRIAGE">{t('marriage')}</option><option value="OTHER">{t('other')}</option></> : <><option value="BIOLOGICAL">{t('biological')}</option><option value="ADOPTIVE">{t('adoptive')}</option></>}
         </select>
       </label>
+      {kind === 'parent' && onCreateParentTree && <fieldset className="parent-tree-choice">
+        <label><input type="checkbox" checked={separateTree} disabled={busy} onChange={(event) => setSeparateTree(event.target.checked)} />{t('separateParentTreeQuestion')}</label>
+        {separateTree && <>
+          <label className="parent-tree-name">{t('treeName')}<input value={parentTreeName} maxLength={200} required onChange={(event) => setParentTreeName(event.target.value)} /></label>
+          <small>{t('separateParentTreeHelp')}</small>
+        </>}
+      </fieldset>}
       {kind === 'partner' && <label className="current-partner-checkbox"><input type="checkbox" checked={isCurrent} onChange={(event) => setCurrent(event.target.checked)} /><span>{t('setAsCurrentPartner')}</span></label>}
       {allowSecondParent && secondParentOptions.length > 0 && <label className="relationship-type">{t('secondParent')}
         <select value={secondParentId} onChange={(event) => setSecondParentId(event.target.value)}>
@@ -88,7 +100,15 @@ export function RelativeDialog({ kind, selectedId, graph, busy, error, onClose, 
           {kind === 'partner' && type === 'PARTNERSHIP' && possibleChildren.length > 0 && <SharedChildrenPicker
             children={possibleChildren} selectedIds={sharedChildIds} onChange={setSharedChildIds}
           />}
-          <PersonForm initialValues={{ lastName: suggestedLastName }} birthDatePickerAnchor={birthDatePickerAnchor} submitLabel={t('createAndAdd', { kind: kindLabel })} busy={busy} error={error} onSubmit={(input, photoFile) => onCreate(input, type, photoFile, secondParentId || undefined, kind === 'partner' && type === 'PARTNERSHIP' ? sharedChildIds : undefined, isCurrent)} />
+          <PersonForm initialValues={{ lastName: suggestedLastName }} birthDatePickerAnchor={birthDatePickerAnchor}
+            submitLabel={useParentTree ? t('createTree') : t('createAndAdd', { kind: kindLabel })}
+            busy={busy} disabled={missingTreeName} error={error} onSubmit={(input, photoFile) => {
+              if (useParentTree) {
+                if (!missingTreeName) onCreateParentTree(parentTreeName.trim(), input, type as RelationshipType, photoFile)
+                return
+              }
+              onCreate(input, type, photoFile, secondParentId || undefined, kind === 'partner' && type === 'PARTNERSHIP' ? sharedChildIds : undefined, isCurrent)
+            }} />
         </>
       ) : (
         <div className="link-person-form">
@@ -114,12 +134,16 @@ export function RelativeDialog({ kind, selectedId, graph, busy, error, onClose, 
             </section>}
           </div>
           {error && <p className="form-error">{error}</p>}
-          <footer><button className="primary" disabled={!candidateId || busy} onClick={() => onLink(
-            candidateId, type, allowSecondParent ? secondParentId || undefined : undefined,
-            kind === 'partner' && type === 'PARTNERSHIP' ? sharedChildIds : undefined,
-            kind === 'partner' && type === 'PARTNERSHIP' && sharedChildIds.length ? sharedChildrenSourceId : undefined,
-            isCurrent,
-          )}>{busy ? t('linking') : t('linkPerson')}</button></footer>
+          <footer><button className="primary" disabled={!candidateId || busy || missingTreeName} onClick={() => {
+            if (useParentTree) {
+              onCreateParentTree(parentTreeName.trim(), candidateId, type as RelationshipType)
+              return
+            }
+            onLink(candidateId, type, allowSecondParent ? secondParentId || undefined : undefined,
+              kind === 'partner' && type === 'PARTNERSHIP' ? sharedChildIds : undefined,
+              kind === 'partner' && type === 'PARTNERSHIP' && sharedChildIds.length ? sharedChildrenSourceId : undefined,
+              isCurrent)
+          }}>{busy ? t('linking') : useParentTree ? t('createTree') : t('linkPerson')}</button></footer>
         </div>
       )}
     </Modal>

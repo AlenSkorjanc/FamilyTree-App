@@ -10,6 +10,7 @@ import com.familytree.exception.AuthenticationRequiredException
 import com.familytree.exception.NotFoundException
 import com.familytree.mapper.toResponse
 import com.familytree.repository.FamilyTreeRepository
+import com.familytree.repository.FamilyTreePublicLinkRepository
 import com.familytree.repository.FamilyTreeUserAccessRepository
 import com.familytree.security.AuthenticatedUser
 import com.familytree.security.GuestSession
@@ -24,6 +25,7 @@ data class AccessibleTree(val tree: FamilyTree, val access: TreeAccess)
 @Service
 class TreeService(
     private val repository: FamilyTreeRepository,
+    private val publicLinks: FamilyTreePublicLinkRepository,
     private val userAccessRepository: FamilyTreeUserAccessRepository,
     private val authenticatedUser: AuthenticatedUser,
     private val guestSession: GuestSession,
@@ -103,6 +105,18 @@ class TreeService(
         }
     }
 
+    fun ownedTreeIds(): Set<UUID> {
+        authenticatedUser.idOrNull()?.let { userId ->
+            return repository.findByOwnerUserIdOrderByCreatedAt(userId).mapTo(mutableSetOf()) { it.id }
+        }
+        return guestSession.idOrNull()?.let { guestId ->
+            repository.findByGuestOwnerIdOrderByCreatedAt(guestId).mapTo(mutableSetOf()) { it.id }
+        }.orEmpty()
+    }
+
+    fun discoverableTreeIds(): Set<UUID> = ownedTreeIds() +
+        authenticatedUser.idOrNull()?.let { userId -> userAccessRepository.findByUserId(userId).map { it.treeId } }.orEmpty()
+
     fun requireOwnedTree(id: UUID): FamilyTree {
         val userId = authenticatedUser.idOrNull()
         if (userId != null) {
@@ -124,8 +138,8 @@ class TreeService(
         val guestId = guestSession.idOrNull()
         guestId?.let { repository.findByIdAndGuestOwnerId(id, it) }?.let { return it }
         val shareId = publicShareRequest.idOrNull()
-        val shared = shareId?.let { repository.findByIdAndPublicShareId(id, it) }
-        if (shared?.publicCanEdit == true) return shared
+        val shared = shareId?.let { publicLinks.findByIdAndTreeId(it, id) }
+        if (shared != null && shared.enabled && shared.canEdit) return repository.findById(id).orElseThrow { NotFoundException("Family tree $id was not found") }
         throw NotFoundException("Family tree $id was not found")
     }
 
@@ -145,16 +159,17 @@ class TreeService(
         val guestId = guestSession.idOrNull()
         guestId?.let { repository.findByIdAndGuestOwnerId(id, it) }?.let { return AccessibleTree(it, TreeAccess.GUEST_OWNER) }
         val shareId = publicShareRequest.idOrNull()
-        shareId?.let { repository.findByIdAndPublicShareId(id, it) }?.let {
-            return AccessibleTree(it, if (it.publicCanEdit) TreeAccess.EDITOR else TreeAccess.VIEWER)
+        shareId?.let { publicLinks.findByIdAndTreeId(it, id) }?.takeIf { it.enabled }?.let { link ->
+            repository.findById(id).orElse(null)?.let { return AccessibleTree(it, if (link.canEdit) TreeAccess.EDITOR else TreeAccess.VIEWER) }
         }
         throw NotFoundException("Family tree $id was not found")
     }
 
     fun requirePublicTree(publicShareId: UUID): AccessibleTree {
-        val tree = repository.findByPublicShareId(publicShareId)
+        val link = publicLinks.findById(publicShareId).orElse(null)?.takeIf { it.enabled }
             ?: throw NotFoundException("Shared family tree was not found")
-        return AccessibleTree(tree, if (tree.publicCanEdit) TreeAccess.EDITOR else TreeAccess.VIEWER)
+        val tree = repository.findById(link.treeId).orElseThrow { NotFoundException("Shared family tree was not found") }
+        return AccessibleTree(tree, if (link.canEdit) TreeAccess.EDITOR else TreeAccess.VIEWER)
     }
 
     private fun ownerAccess(tree: FamilyTree) = if (tree.ownerUserId == null) TreeAccess.GUEST_OWNER else TreeAccess.OWNER

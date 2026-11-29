@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { FamilyGraph, ParentChildRelationship, Partnership, Person } from '../types'
-import { arrangeFamilyTreePositions } from './familyGraphLayout'
+import { arrangeFamilyTreePositions, NODE_HEIGHT, NODE_WIDTH } from './familyGraphLayout'
 import { findVisualGraphOccurrences, validateVisualGraphOccurrences, validateVisualGraphPositions } from './familyGraphOccurrences'
+import { displayFamilyGraph, partnershipPresentation, sharedParentFamilies, sharedFamilyEdgeId, sharedFamilyTrunkEdgeId } from './familyGraphEdges'
+import { completeFamilyBranchEdgeIds, personIdsForGraphEdges } from './familyGraphInteractions'
+import { routeFamilyEdges } from './familyGraphRouting'
 
 describe('visual family graph occurrence expansion', () => {
   it('retains one connected occurrence for a related canonical Person', () => {
@@ -42,14 +45,15 @@ describe('visual family graph occurrence expansion', () => {
     expect(visual.occurrenceDegrees.get('A')).toBeGreaterThan(0)
   })
 
-  it('regresses two floating originals while preserving one connected rendered family', () => {
+  it('aligns co-parents with missing ancestry without copies or disconnected cards', () => {
     const graph = orphanRegressionGraph()
     const visual = findVisualGraphOccurrences(graph)
     validateVisualGraphOccurrences(graph, visual)
     layoutAndValidate(graph, visual)
     expect(graph.people).toHaveLength(7)
-    expect(visual.occurrences).toHaveLength(9)
-    expect(visual.occurrences.filter((occurrence) => occurrence.context !== 'PRIMARY')).toHaveLength(2)
+    expect(visual.occurrences).toHaveLength(7)
+    expect(ranks(visual, ['Ancestor', 'Middle', 'Center', 'Oče', 'bivši', 'ChildOče', 'ChildBivši']))
+      .toEqual([0, 1, 2, 2, 2, 3, 3])
     expect(visual.prunedOccurrenceCount).toBe(0)
     expect(visual.canonicalConnectedComponentCount).toBe(1)
     expect(visual.renderedConnectedComponentCount).toBe(1)
@@ -226,6 +230,103 @@ describe('visual family graph occurrence expansion', () => {
     const updatedPeople = new Map(graph.people.map((person) => [person.id, person.id === 'A' ? { ...person, firstName: 'Updated' } : person]))
     expect(visual.occurrences.filter((occurrence) => occurrence.personId === 'A').map((occurrence) => updatedPeople.get(occurrence.personId)?.firstName)).toEqual(['Updated', 'Updated'])
   })
+
+  it('places a classic family on adjacent generations with one shared branch and siblings in birth order', () => {
+    const graph = makeGraph(
+      ['GF', 'GM', 'P', 'Q', 'Younger', 'Older'],
+      [['GF', 'P'], ['GM', 'P'], ['P', 'Older'], ['Q', 'Older'], ['P', 'Younger'], ['Q', 'Younger']],
+      [['GF', 'GM', true], ['P', 'Q', true]],
+    )
+    const visual = findVisualGraphOccurrences(graph)
+    const positions = layoutAndValidate(graph, visual, new Map([['Older', '2020-01-01'], ['Younger', '2023-01-01']]))
+    expect(aliasIds(visual)).toEqual([])
+    expect(ranks(visual, ['GF', 'GM', 'P', 'Q', 'Older', 'Younger'])).toEqual([0, 0, 1, 1, 2, 2])
+    expect(Math.abs(positions.get('P')!.x - positions.get('Q')!.x)).toBe(NODE_WIDTH)
+    expect(positions.get('Older')!.x).toBeLessThan(positions.get('Younger')!.x)
+    expect((positions.get('GF')!.x + positions.get('GM')!.x) / 2).toBeCloseTo(positions.get('P')!.x)
+    expect((positions.get('Older')!.x + positions.get('Younger')!.x) / 2)
+      .toBeCloseTo((positions.get('P')!.x + positions.get('Q')!.x) / 2)
+    const families = sharedParentFamilies(graph, visual.partnershipEndpoints)
+    const trunk = sharedFamilyTrunkEdgeId('p-P-Q')
+    const child = sharedFamilyEdgeId('p-P-Q', 'Older')
+    expect(personIdsForGraphEdges([trunk], graph, families).sort()).toEqual(['Older', 'P', 'Q', 'Younger'])
+    expect(personIdsForGraphEdges([child], graph, families).sort()).toEqual(['Older', 'P', 'Q'])
+    expect(completeFamilyBranchEdgeIds([child], families)).toEqual([child, trunk, 'partner-p-P-Q'])
+  })
+
+  it('joins shared children of unmarried co-parents visually and keeps their cards separate', () => {
+    const graph = makeGraph(['A', 'P', 'Q', 'Child'], [['A', 'P'], ['P', 'Child'], ['Q', 'Child']])
+    const visual = findVisualGraphOccurrences(graph)
+    const display = displayFamilyGraph(graph, visual)
+    const families = sharedParentFamilies(display.graph, display.endpoints)
+    expect(ranks(visual, ['A', 'P', 'Q', 'Child'])).toEqual([0, 1, 1, 2])
+    expect(graph.partnerships).toEqual([])
+    expect(families.map(({ partnership, children }) => [partnership.id, children[0].childId]))
+      .toEqual([['coparent:P:Q', 'Child']])
+    const positions = layoutAndValidate(graph, visual, new Map(), display.graph, display.endpoints)
+    expect(Math.abs(positions.get('P')!.x - positions.get('Q')!.x)).toBeGreaterThan(NODE_WIDTH)
+  })
+
+  it('keeps co-parents on separate rows if one is the ancestor of the other', () => {
+    const graph = makeGraph(['A', 'P', 'Child'], [['A', 'P'], ['A', 'Child'], ['P', 'Child']], [['A', 'P', true]])
+    const visual = findVisualGraphOccurrences(graph)
+    const display = displayFamilyGraph(graph, visual)
+    expect(ranks(visual, ['A', 'P', 'Child'])).toEqual([0, 1, 2])
+    expect(aliasIds(visual)).toHaveLength(1)
+    expect(sharedParentFamilies(display.graph, display.endpoints)).toEqual([])
+    const positions = layoutAndValidate(graph, visual)
+    const routing = routeFamilyEdges(positions, [], [{ id: 'A-child', source: 'A', target: 'Child' }, { id: 'P-child', source: 'P', target: 'Child' }])
+    expect(routing.directPorts.target.get('A-child')).not.toEqual(routing.directPorts.target.get('P-child'))
+  })
+
+  it('routes two lines across a generation in separate lanes clear of intervening cards', () => {
+    const positions = new Map([['A', { x: 0, y: 0 }], ['B', { x: 0, y: 300 }], ['C', { x: 0, y: 600 }]])
+    const routing = routeFamilyEdges(positions, [], [])
+    const source = { x: NODE_WIDTH / 2, y: NODE_HEIGHT }
+    const target = { x: NODE_WIDTH / 2, y: 600 }
+    const first = routing.routeBranch(source, target, 0)!
+    const second = routing.routeBranch(source, target, 0)!
+    for (const route of [first, second]) {
+      expect(route[2].x).toEqual(route[3].x)
+      expect(route[2].x < 0 || route[2].x > NODE_WIDTH).toBe(true)
+      expect(route[2].y).toBeLessThan(300)
+      expect(route[3].y).toBeGreaterThan(300 + NODE_HEIGHT)
+    }
+    expect(first[2].x).not.toEqual(second[2].x)
+  })
+
+  it('draws overlapping partnerships on separate tracks with distinct ports on a shared card', () => {
+    const positions = new Map([['A', { x: 0, y: 0 }], ['B', { x: 156, y: 0 }], ['C', { x: 346, y: 0 }]])
+    const routing = routeFamilyEdges(positions, [
+      partnership('near', 'B', 'A', false), partnership('far', 'A', 'C', false),
+    ], [])
+    const near = routing.partnerRoutes.get('near')!
+    const far = routing.partnerRoutes.get('far')!
+    expect(near.center.y).toBeLessThan(far.center.y)
+    expect(near.targetOffset).toBeGreaterThan(far.sourceOffset)
+  })
+
+  it('starts the current couple’s shared branch at the cards without reserving a visible partnership track', () => {
+    const positions = new Map([['A', { x: 0, y: 32 }], ['B', { x: NODE_WIDTH, y: 32 }], ['C', { x: 346, y: 32 }]])
+    const routing = routeFamilyEdges(positions, [
+      partnership('current', 'A', 'B', true), partnership('former', 'A', 'C', false),
+    ], [])
+    expect(routing.partnerRoutes.get('current')?.center).toEqual({ x: NODE_WIDTH, y: 32 + NODE_HEIGHT })
+    expect(routing.partnerRoutes.get('former')?.level).toBe(0)
+  })
+
+  it('hides the line for an older unmarked sole couple but keeps explicitly ended and former links visible', () => {
+    const presentation = partnershipPresentation([
+      { ...partnership('sole', 'A', 'B', false), partnershipType: 'MARRIAGE' },
+      { ...partnership('ended', 'C', 'D', false), endDate: '2020-01-01' },
+      partnership('current', 'E', 'F', true),
+      partnership('former', 'E', 'G', false),
+    ])
+    expect(presentation.get('sole')).toEqual({ showLabel: true, currentOnCanvas: true })
+    expect(presentation.get('ended')).toEqual({ showLabel: true, currentOnCanvas: false })
+    expect(presentation.get('current')).toEqual({ showLabel: true, currentOnCanvas: true })
+    expect(presentation.get('former')).toEqual({ showLabel: false, currentOnCanvas: false })
+  })
 })
 
 type Visual = ReturnType<typeof findVisualGraphOccurrences>
@@ -240,7 +341,7 @@ function expand(personIds: string[], parentPairs: ParentPair[], partnerTriples: 
   return visual
 }
 
-function layoutAndValidate(graph: FamilyGraph, visual: Visual) {
+function layoutAndValidate(graph: FamilyGraph, visual: Visual, birthDates = new Map<string, string>(), displayGraph = graph, displayEndpoints = visual.partnershipEndpoints) {
   const positions = arrangeFamilyTreePositions(
     new Map(visual.occurrences.map((occurrence, index) => [occurrence.id, { x: index * 200, y: occurrence.rank * 300 }])),
     visual.occurrences.map((occurrence) => occurrence.id),
@@ -248,15 +349,16 @@ function layoutAndValidate(graph: FamilyGraph, visual: Visual) {
       const endpoints = visual.relationshipEndpoints.get(relationship.id)!
       return [endpoints.sourceId, endpoints.targetId] as [string, string]
     }),
-    graph.partnerships.map((item) => {
-      const endpoints = visual.partnershipEndpoints.get(item.id)!
+    displayGraph.partnerships.map((item) => {
+      const endpoints = displayEndpoints.get(item.id)!
       return { ...item, person1Id: endpoints.sourceId, person2Id: endpoints.targetId }
     }),
     new Map(),
-    new Map(),
+    birthDates,
     visual.ranks,
   )
   validateVisualGraphPositions(graph, visual, positions)
+  return positions
 }
 
 function makeGraph(personIds: string[], parentPairs: ParentPair[], partnerTriples: PartnerTriple[] = []): FamilyGraph {

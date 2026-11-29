@@ -10,8 +10,10 @@ import com.familytree.dto.PersonResponse
 import com.familytree.dto.TreeResponse
 import com.familytree.dto.TreeAccess
 
-fun FamilyTree.toResponse(access: TreeAccess = TreeAccess.OWNER) = TreeResponse(id, name, createdAt, updatedAt, access, visibility, publicShareId)
-fun Person.toResponse() = PersonResponse(
+fun FamilyTree.toResponse(access: TreeAccess = TreeAccess.OWNER) = TreeResponse(
+    id, name, createdAt, updatedAt, access, visibility, null,
+)
+fun Person.toResponse(treeId: java.util.UUID) = PersonResponse(
     id, treeId, firstName, middleName, lastName, maidenName, gender, birthDate, deathDate,
     birthPlace, deathPlace, notes, photoUrl, createdAt, updatedAt,
 )

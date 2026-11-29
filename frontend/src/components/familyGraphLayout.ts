@@ -1,7 +1,7 @@
 import type { PartnershipType } from '../types'
 
-export const NODE_WIDTH = 156
-export const NODE_HEIGHT = 190
+export const NODE_WIDTH = 174
+export const NODE_HEIGHT = 220
 export const PARTNER_GAP = 0
 export const FORMER_PARTNER_GAP = 34
 export const PARTNERSHIP_ROUTE_OFFSET = 24
@@ -26,14 +26,35 @@ export function joinsPartnerCards(partnershipType: PartnershipType): boolean {
   return partnershipType === 'PARTNERSHIP' || partnershipType === 'MARRIAGE'
 }
 
-export function partnershipRouteLevel(horizontalDistance: number, sameRow: boolean): number {
-  return sameRow && horizontalDistance > NODE_WIDTH + FORMER_PARTNER_GAP + 1
-    ? Math.max(1, Math.round(horizontalDistance / (NODE_WIDTH + FORMER_PARTNER_GAP)) - 1)
-    : 0
-}
-
 export function partnershipRouteY(nodeBottomY: number, routeLevel: number): number {
   return nodeBottomY + PARTNERSHIP_ROUTE_OFFSET + routeLevel * PARTNERSHIP_ROUTE_LEVEL_GAP
+}
+
+export function partnershipRouteLevels(
+  partnerships: LayoutPartnership[],
+  positions: ReadonlyMap<string, { x: number; y: number }>,
+): Map<string, number> {
+  const levels = new Map<string, number>()
+  const tracks = new Map<number, Array<Array<{ left: number; right: number }>>>()
+  const spans = partnerships.filter((partnership) => !partnership.isCurrent).flatMap((partnership) => {
+    const first = positions.get(partnership.person1Id)
+    const second = positions.get(partnership.person2Id)
+    if (!first || !second || first.y !== second.y) return []
+    return [{ partnership, row: first.y, left: Math.min(first.x, second.x), right: Math.max(first.x, second.x) }]
+  }).sort((a, b) => (a.right - a.left) - (b.right - b.left)
+    || a.partnership.id.localeCompare(b.partnership.id))
+
+  for (const { partnership, row, left, right } of spans) {
+    const rowTracks = tracks.get(row) ?? []
+    const occupied = rowTracks.findIndex((track) =>
+      track.every((span) => right <= span.left || left >= span.right))
+    const level = occupied === -1 ? rowTracks.length : occupied
+    if (occupied === -1) rowTracks.push([])
+    rowTracks[level].push({ left, right })
+    tracks.set(row, rowTracks)
+    levels.set(partnership.id, level)
+  }
+  return levels
 }
 
 export function arrangeFamilyTreePositions(
@@ -106,21 +127,19 @@ export function arrangeFamilyTreePositions(
     rows.set(row, [...(rows.get(row) ?? []), root])
   })
 
-  const incoming = new Map<string, Set<string>>()
-  outgoing.forEach((children, root) => children.forEach((child) => incoming.set(child, new Set([...(incoming.get(child) ?? []), root]))))
-  const parentIdsByChildRoot = new Map<string, Set<string>>()
-  const birthDateByChildRoot = new Map<string, string>()
+  const parentsByChild = new Map<string, Set<string>>()
+  const childrenByParentGroup = new Map<string, Set<string>>()
   parentChildEdges.forEach(([parentId, childId]) => {
-    const birthDate = birthDates.get(childId)
-    const childRoot = find(childId)
-    parentIdsByChildRoot.set(childRoot, new Set([...(parentIdsByChildRoot.get(childRoot) ?? []), parentId]))
-    const currentBirthDate = birthDateByChildRoot.get(childRoot)
-    if (birthDate && (!currentBirthDate || birthDate < currentBirthDate)) birthDateByChildRoot.set(childRoot, birthDate)
+    const parentRoot = find(parentId)
+    parentsByChild.set(childId, new Set([...(parentsByChild.get(childId) ?? []), parentId]))
+    childrenByParentGroup.set(parentRoot, new Set([...(childrenByParentGroup.get(parentRoot) ?? []), childId]))
   })
   const multiPartnerAnchor = (root: string) => [...(members.get(root) ?? [])]
     .filter((id) => (partnerNeighbors.get(id)?.size ?? 0) > 1)
     .sort((first, second) => (partnerNeighbors.get(second)?.size ?? 0) - (partnerNeighbors.get(first)?.size ?? 0) || first.localeCompare(second))[0]
-  const relationBetween = (first: string, second: string) => partnerships.find((partnership) =>
+  const partnershipsByPriority = [...partnerships].sort((a, b) =>
+    Number(b.isCurrent) - Number(a.isCurrent) || a.id.localeCompare(b.id))
+  const relationBetween = (first: string, second: string) => partnershipsByPriority.find((partnership) =>
     (partnership.person1Id === first && partnership.person2Id === second)
     || (partnership.person1Id === second && partnership.person2Id === first))
   const comparePartnerships = (first: LayoutPartnership, second: LayoutPartnership) =>
@@ -144,10 +163,10 @@ export function arrangeFamilyTreePositions(
       orderedGroups.set(root, ordered)
       return ordered
     }
-    const orderedPartners = partnerships
+    const orderedPartners = [...new Set(partnerships
       .filter((partnership) => partnership.person1Id === anchor || partnership.person2Id === anchor)
       .sort((first, second) => Number(second.isCurrent) - Number(first.isCurrent) || comparePartnerships(first, second))
-      .map((partnership) => partnership.person1Id === anchor ? partnership.person2Id : partnership.person1Id)
+      .map((partnership) => partnership.person1Id === anchor ? partnership.person2Id : partnership.person1Id))]
     const rightPartners = orderedPartners.filter((_, index) => index % 2 === 0)
     const leftPartners = orderedPartners.filter((_, index) => index % 2 === 1).reverse()
     const directPartners = new Set(orderedPartners)
@@ -168,39 +187,56 @@ export function arrangeFamilyTreePositions(
     return group.reduce((width, id, index) => width + NODE_WIDTH + (index ? gapBetween(root, group[index - 1], id) : 0), 0)
   }
   const centers = new Map<string, number>()
-  const familyKey = (root: string) => [...(parentIdsByChildRoot.get(root) ?? [])].sort().join(':')
-  const personCenter = (personId: string) => {
+  const offsets = new Map<string, number>()
+  const pedigreeCards = new Map<string, string[]>()
+  members.forEach((_, root) => {
+    const cards = orderedGroup(root)
+    pedigreeCards.set(root, cards.filter((id) => parentsByChild.has(id)))
+    let left = -groupWidth(root) / 2
+    cards.forEach((id, index) => {
+      if (index) left += gapBetween(root, cards[index - 1], id)
+      offsets.set(id, left + NODE_WIDTH / 2)
+      left += NODE_WIDTH
+    })
+  })
+  const pedigreeCard = (root: string) => {
+    const cards = pedigreeCards.get(root)
+    return cards?.length === 1 ? cards[0] : undefined
+  }
+  const familyKey = (root: string) => {
+    const child = pedigreeCard(root)
+    return child ? JSON.stringify([...(parentsByChild.get(child) ?? [])].sort()) : ''
+  }
+  const personCenter = (personId: string): number | undefined => {
     const root = find(personId)
     const rootCenter = centers.get(root)
-    if (rootCenter === undefined) return undefined
-    const group = orderedGroup(root)
-    let relativeLeft = -groupWidth(root) / 2
-    for (let index = 0; index < group.length; index += 1) {
-      if (index) relativeLeft += gapBetween(root, group[index - 1], group[index])
-      if (group[index] === personId) return rootCenter + relativeLeft + NODE_WIDTH / 2
-      relativeLeft += NODE_WIDTH
-    }
-    return undefined
+    return rootCenter === undefined ? undefined : rootCenter + (offsets.get(personId) ?? 0)
   }
-  const partnershipCenterForChild = (root: string) => {
-    const parentIds = parentIdsByChildRoot.get(root)
-    if (!parentIds) return undefined
-    const familyPartnership = partnerships.find((partnership) => parentIds.has(partnership.person1Id) && parentIds.has(partnership.person2Id))
-    if (!familyPartnership) return undefined
-    const firstCenter = personCenter(familyPartnership.person1Id)
-    const secondCenter = personCenter(familyPartnership.person2Id)
-    return firstCenter !== undefined && secondCenter !== undefined ? (firstCenter + secondCenter) / 2 : undefined
-  }
+  const parentCenter = (childId: string) => average([...(parentsByChild.get(childId) ?? [])].map(personCenter))
+  const fallbackCenter = (root: string) => centers.get(root) ?? suggestedX(root)
+  const centerBelowParents = (root: string) => average((pedigreeCards.get(root) ?? []).map((child) => {
+    const center = parentCenter(child)
+    return center === undefined ? undefined : center - (offsets.get(child) ?? 0)
+  })) ?? fallbackCenter(root)
+  const centerAboveChildren = (root: string) => average([...(childrenByParentGroup.get(root) ?? [])].map((child) => {
+    const center = personCenter(child)
+    const parentOffset = average([...(parentsByChild.get(child) ?? [])]
+      .filter((parentId) => find(parentId) === root).map((parentId) => offsets.get(parentId)))
+    return center === undefined ? undefined : center - (parentOffset ?? 0)
+  })) ?? fallbackCenter(root)
 
-  const packRow = (row: number, desired: (root: string) => number) => {
+  const packRow = (row: number, desired: (root: string) => number, orderBy = desired) => {
     const roots = [...(rows.get(row) ?? [])].sort((first, second) => {
+      const positionDifference = orderBy(first) - orderBy(second)
+      if (positionDifference) return positionDifference
       const firstFamilyKey = familyKey(first)
-      if (firstFamilyKey && firstFamilyKey === familyKey(second)) {
-        const birthDifference = compareBirthDates(birthDateByChildRoot.get(first), birthDateByChildRoot.get(second))
+      const secondFamilyKey = familyKey(second)
+      if (firstFamilyKey !== secondFamilyKey) return firstFamilyKey.localeCompare(secondFamilyKey)
+      if (firstFamilyKey) {
+        const birthDifference = compareBirthDates(birthDates.get(pedigreeCard(first) ?? ''), birthDates.get(pedigreeCard(second) ?? ''))
         if (birthDifference !== 0) return birthDifference
       }
-      const difference = desired(first) - desired(second)
-      return difference || suggestedX(first) - suggestedX(second) || first.localeCompare(second)
+      return suggestedX(first) - suggestedX(second) || first.localeCompare(second)
     })
     if (!roots.length) return
     const leftEdges: number[] = []
@@ -216,8 +252,11 @@ export function arrangeFamilyTreePositions(
   const rowNumbers = [...rows.keys()].sort((first, second) => first - second)
   rowNumbers.forEach((row) => packRow(row, (root) => suggestedX(root)))
   repeat(5, () => {
-    rowNumbers.slice(1).forEach((row) => packRow(row, (root) => partnershipCenterForChild(root) ?? averageCenter(incoming.get(root), centers) ?? centers.get(root) ?? suggestedX(root)))
-    rowNumbers.slice(0, -1).reverse().forEach((row) => packRow(row, (root) => averageCenter(outgoing.get(root), centers) ?? centers.get(root) ?? suggestedX(root)))
+    rowNumbers.slice(0, -1).reverse().forEach((row) => packRow(row, centerAboveChildren))
+    rowNumbers.slice(1).forEach((row) => packRow(row, centerBelowParents, (root) => {
+      const child = pedigreeCard(root)
+      return (child ? parentCenter(child) : undefined) ?? centerBelowParents(root)
+    }))
   })
 
   const result = new Map<string, { x: number; y: number }>()
@@ -227,12 +266,13 @@ export function arrangeFamilyTreePositions(
     let nextX = left
     group.forEach((id, index) => {
       if (index) nextX += gapBetween(root, group[index - 1], id)
-      result.set(id, { x: nextX, y: 0 })
+      result.set(id, { x: nextX, y: rank.get(root) ?? 0 })
       nextX += NODE_WIDTH
     })
   }))
 
   const generationY = new Map<number, number>()
+  const routeLevels = partnershipRouteLevels(partnerships, result)
   let nextGenerationY = 0
   rowNumbers.forEach((row, index) => {
     generationY.set(row, nextGenerationY)
@@ -241,12 +281,8 @@ export function arrangeFamilyTreePositions(
     const crossingParentChildCount = parentChildEdges.filter(([parentId, childId]) =>
       (rank.get(find(parentId)) ?? 0) === row && (rank.get(find(childId)) ?? 0) > row).length
     const rowPartnerships = partnerships.filter((partnership) => (rank.get(find(partnership.person1Id)) ?? 0) === row)
-    const maximumRouteLevel = rowPartnerships.reduce((maximum, partnership) => {
-      const firstPosition = result.get(partnership.person1Id)
-      const secondPosition = result.get(partnership.person2Id)
-      if (!firstPosition || !secondPosition) return maximum
-      return Math.max(maximum, partnershipRouteLevel(Math.abs(firstPosition.x - secondPosition.x), true))
-    }, 0)
+    const maximumRouteLevel = rowPartnerships.reduce((maximum, partnership) =>
+      Math.max(maximum, routeLevels.get(partnership.id) ?? 0), 0)
     const connectionCount = crossingParentChildCount + rowPartnerships.length
     const densityExtra = Math.min(MAX_CONNECTION_GAP_EXTRA, Math.max(0, connectionCount - DENSE_CONNECTION_THRESHOLD) * CONNECTION_GAP_STEP)
     const routeExtra = maximumRouteLevel * PARTNERSHIP_ROUTE_LEVEL_GAP
@@ -260,7 +296,7 @@ export function arrangeFamilyTreePositions(
   return result
 }
 
-function compareBirthDates(first: string | undefined, second: string | undefined) {
+function compareBirthDates(first: string | null | undefined, second: string | null | undefined) {
   if (first && second) return first.localeCompare(second)
   if (first) return -1
   if (second) return 1
@@ -281,8 +317,8 @@ function genderOrder(gender: string | null | undefined) {
   return 1
 }
 
-function averageCenter(related: Set<string> | undefined, centers: Map<string, number>) {
-  const values = [...(related ?? [])].map((id) => centers.get(id)).filter((value): value is number => value !== undefined)
+function average(entries: Array<number | undefined>) {
+  const values = entries.filter((value): value is number => value !== undefined)
   return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : undefined
 }
 

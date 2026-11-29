@@ -1,13 +1,15 @@
 import { fullName } from '../api'
 import { partnershipStatusLabel, relationshipLabel, useI18n } from '../i18n'
-import type { FamilyGraph, ParentChildRelationship, Partnership, PartnershipType, Person, PersonInput, UUID } from '../types'
+import type { FamilyGraph, ParentChildRelationship, Partnership, PartnershipType, Person, PersonInput, RelationshipType, UUID } from '../types'
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { formatPersonDate, PersonAvatar, personGenderTone } from './PersonNode'
 import { PersonForm } from './PersonForm'
-import { ChevronIcon, CloseIcon, PencilIcon, RemoveRelationshipIcon, TrashIcon } from './Icons'
+import { CloseIcon, PencilIcon, TrashIcon } from './Icons'
 
 type SheetSize = 'half' | 'full'
 type SheetStyle = CSSProperties & { '--sheet-drag-offset': string }
+const parentChildTypes: readonly RelationshipType[] = ['BIOLOGICAL', 'ADOPTIVE']
+const partnershipTypes: readonly PartnershipType[] = ['PARTNERSHIP', 'MARRIAGE', 'OTHER']
 
 interface Props {
   person: Person
@@ -23,25 +25,23 @@ interface Props {
   onDelete: () => void
   onAddRelative: (kind: 'parent' | 'child' | 'partner') => void
   onRemoveParentChild: (relationship: ParentChildRelationship) => void
+  onUpdateParentChild: (relationship: ParentChildRelationship, type: RelationshipType) => Promise<boolean>
   onRemovePartnership: (partnership: Partnership) => void
-  onUpdatePartnership: (partnership: Partnership, partnershipType: PartnershipType) => void
-  onSetCurrentPartner: (partnerId: UUID | null) => void
+  onUpdatePartnership: (partnership: Partnership, partnershipType: PartnershipType, isCurrent: boolean) => Promise<boolean>
 }
 
-export function PersonDetails({ person, graph, editing = false, readOnly = false, error, onClose, onSelect, onEdit, onCancelEdit, onSave, onDelete, onAddRelative, onRemoveParentChild, onRemovePartnership, onUpdatePartnership, onSetCurrentPartner }: Props) {
+export function PersonDetails({ person, graph, editing = false, readOnly = false, error, onClose, onSelect, onEdit, onCancelEdit, onSave, onDelete, onAddRelative, onRemoveParentChild, onUpdateParentChild, onRemovePartnership, onUpdatePartnership }: Props) {
   const { t, language } = useI18n()
   const [sheetSize, setSheetSize] = useState<SheetSize>('half')
   const [dragOffset, setDragOffset] = useState(0)
-  const [editingPartnershipId, setEditingPartnershipId] = useState<UUID | null>(null)
-  const [partnershipTypeDraft, setPartnershipTypeDraft] = useState<PartnershipType>('PARTNERSHIP')
-  const [currentPartnerPickerOpen, setCurrentPartnerPickerOpen] = useState(false)
+  const [relationshipDraft, setRelationshipDraft] = useState<{ id: UUID; type: string; isCurrent?: boolean; failed?: boolean } | null>(null)
+  const [relationshipSavePending, setRelationshipSavePending] = useState(false)
   const dragStart = useRef<{ pointerId: number; y: number } | null>(null)
   const dragged = useRef(false)
   useEffect(() => {
     setSheetSize('half')
     setDragOffset(0)
-    setEditingPartnershipId(null)
-    setCurrentPartnerPickerOpen(false)
+    setRelationshipDraft(null)
   }, [person.id])
   useEffect(() => {
     if (editing) setSheetSize('full')
@@ -50,10 +50,6 @@ export function PersonDetails({ person, graph, editing = false, readOnly = false
   const parents = graph.parentChildRelationships.filter((relation) => relation.childId === person.id)
   const children = graph.parentChildRelationships.filter((relation) => relation.parentId === person.id)
   const partners = graph.partnerships.filter((relation) => relation.person1Id === person.id || relation.person2Id === person.id)
-  const currentPartnerRelation = partners.find((relation) => relation.isCurrent)
-  const currentPartner = currentPartnerRelation
-    ? byId.get(currentPartnerRelation.person1Id === person.id ? currentPartnerRelation.person2Id : currentPartnerRelation.person1Id)
-    : undefined
   const valueOrEmpty = (value: string | null) => value?.trim() ?? ''
   const dateOrEmpty = (value: string | null) => value ? formatPersonDate(value, language) : ''
   const gender = personGenderTone(person.gender)
@@ -92,41 +88,67 @@ export function PersonDetails({ person, graph, editing = false, readOnly = false
     setSheetSize((current) => current === 'half' ? 'full' : 'half')
   }
 
-  const relativeRow = (relative: Person | undefined, detail: string, remove: () => void) => relative && (
-    <li key={`${detail}-${relative.id}`}>
-      <button className="relative-name" onClick={() => onSelect(relative.id)}>{fullName(relative)}</button>
-      <small>{relationshipLabel(detail, t).toLowerCase()}</small>
-      {!readOnly && <button className="remove-link" onClick={remove} aria-label={t('removeRelationship', { name: fullName(relative) })}><RemoveRelationshipIcon /></button>}
-    </li>
-  )
-
-  const partnerRow = (relation: Partnership) => {
-    const partner = byId.get(relation.person1Id === person.id ? relation.person2Id : relation.person1Id)
-    if (!partner) return null
-    const isEditing = editingPartnershipId === relation.id
+  const relationshipRow = <Type extends RelationshipType | PartnershipType,>(
+    id: UUID, relative: Person | undefined, type: Type, status: string, options: readonly Type[],
+    save: (type: Type, isCurrent?: boolean) => Promise<boolean>, remove: () => void, isCurrent?: boolean,
+  ) => {
+    if (!relative) return null
+    const draft = !readOnly && relationshipDraft?.id === id ? relationshipDraft : null
+    const saveDraft = async () => {
+      if (!draft || relationshipSavePending) return
+      if (draft.type === type && draft.isCurrent === isCurrent) {
+        setRelationshipDraft(null)
+        return
+      }
+      const next = options.find((option) => option === draft.type)
+      if (!next) return
+      setRelationshipSavePending(true)
+      try {
+        const saved = await save(next, draft.isCurrent)
+        setRelationshipDraft((current) => current === draft ? (saved ? null : { ...draft, failed: true }) : current)
+      } finally { setRelationshipSavePending(false) }
+    }
     return (
-      <li key={relation.id} className={isEditing ? 'relationship-edit-row' : undefined}>
-        <button className="relative-name" onClick={() => onSelect(partner.id)}>{fullName(partner)}</button>
-        {isEditing ? <div className="relationship-inline-editor">
-          <select aria-label={t('relationshipType')} value={partnershipTypeDraft} onChange={(event) => setPartnershipTypeDraft(event.target.value as PartnershipType)}>
-            <option value="PARTNERSHIP">{t('partnership')}</option>
-            <option value="MARRIAGE">{t('marriage')}</option>
-            <option value="OTHER">{t('other')}</option>
+      <li key={id} className={draft ? 'relationship-edit-row' : undefined}>
+        <button className="relative-name" onClick={() => onSelect(relative.id)}>{fullName(relative)}</button>
+        {draft ? <div className="relationship-inline-editor">
+          <select aria-label={t('relationshipType')} value={draft.type} disabled={relationshipSavePending}
+            onChange={(event) => setRelationshipDraft({ ...draft, type: event.target.value, failed: false })}>
+            {!options.includes(type) && <option value={type} disabled>{relationshipLabel(type, t)}</option>}
+            {options.map((option) => <option key={option} value={option}>{relationshipLabel(option, t)}</option>)}
           </select>
-          <button className="relationship-save" onClick={() => { onUpdatePartnership(relation, partnershipTypeDraft); setEditingPartnershipId(null) }}>{t('saveRelationship')}</button>
-          <button className="quiet" onClick={() => setEditingPartnershipId(null)}>{t('cancel')}</button>
+          {draft.isCurrent !== undefined && <label className="current-partner-checkbox">
+            <input type="checkbox" checked={draft.isCurrent} disabled={relationshipSavePending}
+              onChange={(event) => setRelationshipDraft({ ...draft, isCurrent: event.target.checked, failed: false })} />
+            {t('currentPartner')}
+          </label>}
+          {draft.failed && error && <p className="form-error" role="alert">{error}</p>}
+          <div className="relationship-editor-actions">
+            <button type="button" className="quiet" disabled={relationshipSavePending} onClick={() => setRelationshipDraft(null)}>{t('cancel')}</button>
+            <button type="button" className="relationship-save" disabled={relationshipSavePending} onClick={() => { void saveDraft() }}>{t('saveRelationship')}</button>
+          </div>
         </div> : <>
-          <small>{partnershipStatusLabel(relation.partnershipType, t)}{relation.isCurrent ? ` · ${t('currentPartnerShort')}` : ''}</small>
+          <small>{status}</small>
           {!readOnly && <div className="relationship-actions">
-            <button className="edit-link" onClick={() => { setPartnershipTypeDraft(relation.partnershipType); setEditingPartnershipId(relation.id) }} aria-label={t('editRelationship')} title={t('editRelationship')}>
+            <button className="edit-link" disabled={relationshipSavePending} onClick={() => setRelationshipDraft({ id, type, isCurrent })} aria-label={t('editRelationship')} data-tooltip={t('editRelationship')}>
               <PencilIcon />
             </button>
-            <button className="remove-link" onClick={() => onRemovePartnership(relation)} aria-label={t('removeRelationship', { name: fullName(partner) })}><RemoveRelationshipIcon /></button>
+            <button className="remove-link" onClick={remove} aria-label={t('removeRelationship', { name: fullName(relative) })}><CloseIcon /></button>
           </div>}
         </>}
       </li>
     )
   }
+  const parentChildRow = (relation: ParentChildRelationship, relativeId: UUID) => relationshipRow(
+    relation.id, byId.get(relativeId), relation.relationshipType, relationshipLabel(relation.relationshipType, t).toLowerCase(),
+    parentChildTypes, (type) => onUpdateParentChild(relation, type), () => onRemoveParentChild(relation),
+  )
+  const partnerRow = (relation: Partnership) => relationshipRow(
+    relation.id, byId.get(relation.person1Id === person.id ? relation.person2Id : relation.person1Id), relation.partnershipType,
+    partnershipStatusLabel(relation.partnershipType, t) + (relation.isCurrent ? ` · ${t('currentPartnerShort')}` : ''),
+    partnershipTypes, (type, isCurrent) => onUpdatePartnership(relation, type, isCurrent ?? relation.isCurrent),
+    () => onRemovePartnership(relation), relation.isCurrent,
+  )
 
   return (
     <aside className="details-panel" data-sheet-size={sheetSize} data-dragging={dragStart.current !== null} style={sheetStyle}>
@@ -143,7 +165,7 @@ export function PersonDetails({ person, graph, editing = false, readOnly = false
       <header>
         <div className="details-header-title">
           <span>{editing ? t('editPerson') : t('personDetails')}</span>
-          {editing && !readOnly && <button className="details-delete-button" onClick={onDelete} aria-label={t('deletePerson')} title={t('deletePerson')}>
+          {editing && !readOnly && <button className="details-delete-button" onClick={onDelete} aria-label={t('deletePerson')} data-tooltip={t('deletePerson')}>
             <TrashIcon />
           </button>}
         </div>
@@ -177,27 +199,13 @@ export function PersonDetails({ person, graph, editing = false, readOnly = false
         </dl>
 
         <RelativeSection title={t('parents')} addLabel={t('add')} onAdd={readOnly || parents.length >= 2 ? undefined : () => onAddRelative('parent')}>
-          {parents.map((relation) => relativeRow(byId.get(relation.parentId), relation.relationshipType, () => onRemoveParentChild(relation)))}
+          {parents.map((relation) => parentChildRow(relation, relation.parentId))}
         </RelativeSection>
         <RelativeSection title={t('partners')} addLabel={t('add')} onAdd={readOnly ? undefined : () => onAddRelative('partner')}>
           {partners.map(partnerRow)}
-          {!readOnly && partners.length > 1 && <li className="current-partner-picker-row">
-            <button type="button" className="current-partner-picker-toggle" aria-expanded={currentPartnerPickerOpen} onClick={() => setCurrentPartnerPickerOpen((open) => !open)}>
-              <span><strong>{t('currentPartner')}</strong><small>{currentPartner ? fullName(currentPartner) : t('noCurrentPartner')}</small></span>
-              <ChevronIcon className="shared-children-chevron" />
-            </button>
-            {currentPartnerPickerOpen && <fieldset className="current-partner-picker">
-              <legend>{t('currentPartner')}</legend>
-              {partners.map((relation) => {
-                const partner = byId.get(relation.person1Id === person.id ? relation.person2Id : relation.person1Id)
-                return partner && <label key={relation.id}><input type="radio" name={`current-partner-${person.id}`} checked={relation.isCurrent} onChange={() => onSetCurrentPartner(partner.id)} /><span>{fullName(partner)}</span></label>
-              })}
-              <label><input type="radio" name={`current-partner-${person.id}`} checked={partners.every((relation) => !relation.isCurrent)} onChange={() => onSetCurrentPartner(null)} /><span>{t('noCurrentPartner')}</span></label>
-            </fieldset>}
-          </li>}
         </RelativeSection>
         <RelativeSection title={t('children')} addLabel={t('add')} onAdd={readOnly ? undefined : () => onAddRelative('child')}>
-          {children.map((relation) => relativeRow(byId.get(relation.childId), relation.relationshipType, () => onRemoveParentChild(relation)))}
+          {children.map((relation) => parentChildRow(relation, relation.childId))}
         </RelativeSection>
       </div>}
     </aside>

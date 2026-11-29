@@ -1,0 +1,1 @@
+ALTER TABLE family_tree_public_links ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE;

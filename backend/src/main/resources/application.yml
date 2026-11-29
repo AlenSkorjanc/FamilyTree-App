@@ -44,7 +44,7 @@ app:
   cors:
     allowed-origins: ${ALLOWED_ORIGINS:http://localhost:5173}
   auth:
-    jwt-secret: ${JWT_SECRET:development-only-change-this-32-byte-secret}
+    jwt-secret: ${JWT_SECRET:}
     issuer: ${JWT_ISSUER:family-tree-api}
     audience: ${JWT_AUDIENCE:family-tree-web}
     access-token-ttl: ${JWT_ACCESS_TOKEN_TTL:10m}

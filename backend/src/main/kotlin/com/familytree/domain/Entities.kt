@@ -25,10 +25,18 @@ class FamilyTree(
     @Column(nullable = false, length = 200) var name: String = "",
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20) var visibility: TreeVisibility = TreeVisibility.PRIVATE,
-    @Column(name = "public_share_id", unique = true) var publicShareId: UUID? = null,
-    @Column(name = "public_can_edit", nullable = false) var publicCanEdit: Boolean = false,
     @Column(name = "created_at", nullable = false) var createdAt: Instant = Instant.now(),
     @Column(name = "updated_at", nullable = false) var updatedAt: Instant = Instant.now(),
+)
+
+@Entity
+@Table(name = "family_tree_public_links")
+class FamilyTreePublicLink(
+    @Id var id: UUID = UUID.randomUUID(),
+    @Column(name = "tree_id", nullable = false) var treeId: UUID = UUID.randomUUID(),
+    @Column(name = "can_edit", nullable = false) var canEdit: Boolean = false,
+    @Column(nullable = false) var enabled: Boolean = true,
+    @Column(name = "created_at", nullable = false) var createdAt: Instant = Instant.now(),
 )
 
 @Entity
@@ -111,7 +119,6 @@ class RefreshToken(
 @Table(name = "people")
 class Person(
     @Id var id: UUID = UUID.randomUUID(),
-    @Column(name = "tree_id", nullable = false) var treeId: UUID = UUID.randomUUID(),
     @Column(name = "first_name", nullable = false, length = 120) var firstName: String = "",
     @Column(name = "middle_name", length = 120) var middleName: String? = null,
     @Column(name = "last_name", length = 120) var lastName: String? = null,

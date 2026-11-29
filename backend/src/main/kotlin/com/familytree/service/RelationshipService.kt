@@ -30,6 +30,48 @@ class RelationshipService(
     fun createParentChild(treeId: UUID, request: ParentChildRequest): ParentChildResponse {
         treeService.requireEditableTree(treeId)
         treeService.lockForAncestryMutation(treeId)
+        validateParentChild(treeId, request)
+        val existing = parentChildren.findByTreeIdAndParentIdAndChildId(treeId, request.parentId, request.childId)
+        if (existing != null) {
+            if (existing.relationshipType == request.relationshipType) {
+                throw ConflictException("This parent-child relationship already exists", "DUPLICATE_PARENT_CHILD_RELATIONSHIP")
+            }
+            return changeParentChildType(existing, request.relationshipType)
+        }
+        // Count all existing parent edges, including legacy STEP/OTHER rows.
+        if (parentChildren.countByTreeIdAndChildId(treeId, request.childId) >= 2) {
+            throw BusinessRuleException(
+                "A child cannot have more than two parents",
+                "MAX_PARENTS_REACHED",
+            )
+        }
+        validateParentChildCycle(treeId, request.parentId, request.childId)
+        return try {
+            parentChildren.saveAndFlush(
+                ParentChildRelationship(treeId = treeId, parentId = request.parentId, childId = request.childId, relationshipType = request.relationshipType),
+            ).toResponse()
+        } catch (_: DataIntegrityViolationException) {
+            throw ConflictException("This parent-child relationship already exists", "DUPLICATE_PARENT_CHILD_RELATIONSHIP")
+        }
+    }
+
+    @Transactional
+    fun updateParentChild(treeId: UUID, relationshipId: UUID, type: RelationshipType): ParentChildResponse {
+        treeService.requireEditableTree(treeId)
+        treeService.lockForAncestryMutation(treeId)
+        val relationship = parentChildren.findByIdAndTreeId(relationshipId, treeId)
+            ?: throw NotFoundException("Parent-child relationship $relationshipId was not found")
+        validateParentChild(treeId, ParentChildRequest(relationship.parentId, relationship.childId, type))
+        return changeParentChildType(relationship, type)
+    }
+
+    private fun changeParentChildType(relationship: ParentChildRelationship, type: RelationshipType): ParentChildResponse {
+        validateParentChildCycle(relationship.treeId, relationship.parentId, relationship.childId)
+        relationship.relationshipType = type
+        return relationship.toResponse()
+    }
+
+    private fun validateParentChild(treeId: UUID, request: ParentChildRequest) {
         if (request.relationshipType != RelationshipType.BIOLOGICAL && request.relationshipType != RelationshipType.ADOPTIVE) {
             throw BusinessRuleException(
                 "Only biological and adoptive parent-child relationships can be created",
@@ -39,8 +81,10 @@ class RelationshipService(
         if (request.parentId == request.childId) {
             throw BusinessRuleException("A person cannot be their own parent or child", "SELF_PARENT_RELATIONSHIP")
         }
-        val parent = personService.requirePerson(treeId, request.parentId)
-        val child = personService.requirePerson(treeId, request.childId)
+        val people = listOf(request.parentId, request.childId).sortedBy(UUID::toString)
+            .associateWith { personService.requirePersonForUpdate(treeId, it) }
+        val parent = people.getValue(request.parentId)
+        val child = people.getValue(request.childId)
         val parentBirthDate = parent.birthDate
         val childBirthDate = child.birthDate
         if (request.relationshipType == RelationshipType.BIOLOGICAL && parentBirthDate != null && childBirthDate != null && parentBirthDate.isAfter(childBirthDate)) {
@@ -49,35 +93,14 @@ class RelationshipService(
                 "INVALID_BIOLOGICAL_PARENT_DATES",
             )
         }
-        val existing = parentChildren.findByTreeIdAndParentIdAndChildId(treeId, request.parentId, request.childId)
-        if (existing != null) {
-            if (existing.relationshipType == request.relationshipType) {
-                throw ConflictException("This parent-child relationship already exists", "DUPLICATE_PARENT_CHILD_RELATIONSHIP")
-            }
-            existing.relationshipType = request.relationshipType
-            return parentChildren.save(existing).toResponse()
-        }
-        // The per-tree row lock above serializes concurrent ancestry writes across application instances.
-        // Count every existing parent edge, including legacy STEP/OTHER rows, so they cannot
-        // silently consume an additional slot. An edit of an existing edge is handled above.
-        if (parentChildren.countByTreeIdAndChildId(treeId, request.childId) >= 2) {
-            throw BusinessRuleException(
-                "A child cannot have more than two parents",
-                "MAX_PARENTS_REACHED",
-            )
-        }
-        if (parentChildren.wouldCreateCycle(treeId, request.parentId, request.childId)) {
+    }
+
+    private fun validateParentChildCycle(treeId: UUID, parentId: UUID, childId: UUID) {
+        if (parentChildren.wouldCreateCycle(treeId, parentId, childId)) {
             throw BusinessRuleException(
                 "This relationship cannot be created because it would make the parent a descendant of the child",
                 "ANCESTRY_CYCLE",
             )
-        }
-        return try {
-            parentChildren.saveAndFlush(
-                ParentChildRelationship(treeId = treeId, parentId = request.parentId, childId = request.childId, relationshipType = request.relationshipType),
-            ).toResponse()
-        } catch (_: DataIntegrityViolationException) {
-            throw ConflictException("This parent-child relationship already exists", "DUPLICATE_PARENT_CHILD_RELATIONSHIP")
         }
     }
 
@@ -92,6 +115,7 @@ class RelationshipService(
     @Transactional
     fun deleteParentChild(treeId: UUID, relationshipId: UUID) {
         treeService.requireEditableTree(treeId)
+        treeService.lockForAncestryMutation(treeId)
         val relationship = parentChildren.findByIdAndTreeId(relationshipId, treeId)
             ?: throw NotFoundException("Parent-child relationship $relationshipId was not found")
         parentChildren.delete(relationship)
@@ -100,6 +124,7 @@ class RelationshipService(
     @Transactional
     fun createPartnership(treeId: UUID, request: PartnershipRequest): PartnershipResponse {
         treeService.requireEditableTree(treeId)
+        treeService.lockForAncestryMutation(treeId)
         validatePartnership(request)
         if (request.sharedChildIds != null && request.copyChildrenFromPersonId == null) {
             throw BusinessRuleException("A source partner is required when selecting shared children")
@@ -153,6 +178,7 @@ class RelationshipService(
     @Transactional
     fun updatePartnership(treeId: UUID, partnershipId: UUID, request: PartnershipRequest): PartnershipResponse {
         treeService.requireEditableTree(treeId)
+        treeService.lockForAncestryMutation(treeId)
         val current = partnerships.findByIdAndTreeId(partnershipId, treeId)
             ?: throw NotFoundException("Partnership $partnershipId was not found")
         validatePartnership(request)
@@ -188,6 +214,7 @@ class RelationshipService(
     @Transactional
     fun setCurrentPartner(treeId: UUID, personId: UUID, request: CurrentPartnerRequest): List<PartnershipResponse> {
         treeService.requireEditableTree(treeId)
+        treeService.lockForAncestryMutation(treeId)
         val personIds = setOfNotNull(personId, request.partnerId)
         lockPeople(treeId, personIds)
         val selected = request.partnerId?.let { partnerId ->
@@ -213,9 +240,60 @@ class RelationshipService(
     @Transactional
     fun deletePartnership(treeId: UUID, partnershipId: UUID) {
         treeService.requireEditableTree(treeId)
+        treeService.lockForAncestryMutation(treeId)
         val partnership = partnerships.findByIdAndTreeId(partnershipId, treeId)
             ?: throw NotFoundException("Partnership $partnershipId was not found")
         partnerships.delete(partnership)
+    }
+
+    @Transactional
+    fun seedNewTree(source: UUID, destination: UUID, personIds: Set<UUID>) {
+        treeService.requireOwnedTree(source)
+        treeService.requireOwnedTree(destination)
+        treeService.lockForAncestryMutation(source)
+        treeService.lockForAncestryMutation(destination)
+        check(source != destination && !parentChildren.existsByTreeId(destination) && !partnerships.existsByTreeId(destination))
+        // An induced subset of the locked source DAG is acyclic in an empty destination.
+        // Copy only persisted relationships so legacy types remain intact during a move.
+        parentChildren.copyForNewTree(source, destination, personIds)
+        partnerships.copyForNewTree(source, destination, personIds)
+    }
+
+    @Transactional
+    fun mergeParentBranch(treeId: UUID, ancestry: List<ParentChildRelationship>, branchPartners: List<Partnership>) {
+        treeService.requireEditableTree(treeId)
+        treeService.lockForAncestryMutation(treeId)
+        val existingAncestry = parentChildren.findByTreeId(treeId).associateBy { it.parentId to it.childId }
+        for (edge in ancestry) {
+            val existing = existingAncestry[edge.parentId to edge.childId]
+            if (existing != null) {
+                if (existing.relationshipType != edge.relationshipType) {
+                    throw ConflictException("The destination already records a different relationship type for this parent", "PARENT_BRANCH_TYPE_CONFLICT")
+                }
+                continue
+            }
+            if (parentChildren.wouldCreateCycle(treeId, edge.parentId, edge.childId)) {
+                throw BusinessRuleException("Moving this branch would create an ancestry cycle", "ANCESTRY_CYCLE")
+            }
+            parentChildren.saveAndFlush(ParentChildRelationship(
+                treeId = treeId, parentId = edge.parentId, childId = edge.childId,
+                relationshipType = edge.relationshipType, createdAt = edge.createdAt,
+            ))
+        }
+        if (branchPartners.isEmpty()) return
+        val partnered = partnerships.findByTreeId(treeId).filter { it.isCurrent }
+            .flatMap { listOf(it.person1Id, it.person2Id) }.toMutableSet()
+        for (edge in branchPartners) {
+            val request = PartnershipRequest(edge.person1Id, edge.person2Id, edge.partnershipType, edge.startDate, edge.endDate)
+            if (hasSemanticDuplicatePartnership(treeId, edge.person1Id, edge.person2Id, request)) continue
+            val isCurrent = edge.isCurrent && edge.person1Id !in partnered && edge.person2Id !in partnered
+            partnerships.save(Partnership(
+                treeId = treeId, person1Id = edge.person1Id, person2Id = edge.person2Id,
+                partnershipType = edge.partnershipType, startDate = edge.startDate, endDate = edge.endDate,
+                isCurrent = isCurrent, createdAt = edge.createdAt,
+            ))
+            if (isCurrent) partnered.addAll(listOf(edge.person1Id, edge.person2Id))
+        }
     }
 
     private fun canonicalPair(a: UUID, b: UUID) = if (a.toString() < b.toString()) a to b else b to a

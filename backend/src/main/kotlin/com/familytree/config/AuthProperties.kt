@@ -4,7 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties
 import java.time.Duration
 
 @ConfigurationProperties("app.auth")
-data class AuthProperties(
+class AuthProperties(
     val jwtSecret: String,
     val issuer: String = "family-tree-api",
     val audience: String = "family-tree-web",
@@ -16,7 +16,7 @@ data class AuthProperties(
     val facebook: OAuthProviderProperties = OAuthProviderProperties(),
 )
 
-data class OAuthProviderProperties(
+class OAuthProviderProperties(
     val clientId: String? = null,
     val clientSecret: String? = null,
 ) {

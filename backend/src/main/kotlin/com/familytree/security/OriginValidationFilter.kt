@@ -13,15 +13,15 @@ class OriginValidationFilter(
     private val corsProperties: CorsProperties,
     private val objectMapper: ObjectMapper,
 ) : OncePerRequestFilter() {
-    private val guardedAuthPaths = setOf("/api/auth/refresh", "/api/auth/logout")
     private val safeMethods = setOf("GET", "HEAD", "OPTIONS")
 
     override fun shouldNotFilter(request: HttpServletRequest): Boolean =
-        request.method in safeMethods || (request.requestURI !in guardedAuthPaths && !request.requestURI.startsWith("/api/trees"))
+        request.method in safeMethods || !request.requestURI.removePrefix(request.contextPath).startsWith("/api/")
 
     override fun doFilterInternal(request: HttpServletRequest, response: HttpServletResponse, filterChain: FilterChain) {
         val origin = request.getHeader("Origin")
-        if (origin != null && origin !in corsProperties.allowedOrigins) {
+        val crossSiteWithoutOrigin = origin == null && request.getHeader("Sec-Fetch-Site") == "cross-site"
+        if (crossSiteWithoutOrigin || (origin != null && origin !in corsProperties.allowedOrigins)) {
             response.status = HttpServletResponse.SC_FORBIDDEN
             response.contentType = MediaType.APPLICATION_JSON_VALUE
             objectMapper.writeValue(

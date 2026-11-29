@@ -21,7 +21,7 @@ export function DatePicker({ id, label, value, initialViewDate, onChange }: Prop
   const suggestedDate = initialViewDate ? parseDate(initialViewDate) : null
   const [open, setOpen] = useState(false)
   const [visibleMonth, setVisibleMonth] = useState(() => monthStart(selectedDate ?? suggestedDate ?? new Date()))
-  const [view, setView] = useState<CalendarView>('days')
+  const [view, setView] = useState<CalendarView>('years')
   const rootRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -52,7 +52,7 @@ export function DatePicker({ id, label, value, initialViewDate, onChange }: Prop
   const toggle = () => {
     if (!open) {
       setVisibleMonth(monthStart(selectedDate ?? suggestedDate ?? new Date()))
-      setView('days')
+      setView('years')
     }
     setOpen((current) => !current)
   }

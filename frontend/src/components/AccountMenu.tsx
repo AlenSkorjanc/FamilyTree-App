@@ -3,7 +3,7 @@ import type { AuthUser } from '../authClient'
 import { navigate } from '../auth'
 import { resolvePhotoUrl } from '../api'
 import { useI18n } from '../i18n'
-import { PencilIcon, UserIcon } from './Icons'
+import { UserIcon } from './Icons'
 
 interface Props {
   user: AuthUser
@@ -31,18 +31,22 @@ export function AccountMenu({ user, onLogout }: Props) {
   }, [open])
 
   return <div className="user-menu" ref={menuRef}>
-    <button className="user-menu-trigger" aria-expanded={open} aria-label={t('accountMenu')} onClick={() => setOpen((current) => !current)}>
+    <button className="user-menu-trigger" aria-expanded={open} data-tooltip={t('accountMenu')} aria-label={t('accountMenu')} onClick={() => setOpen((current) => !current)}>
       <UserAvatar user={user} />
     </button>
     {open && <div className="user-menu-popover">
       <div className="account-menu-profile">
         <UserAvatar user={user} large />
         <div className="account-menu-identity">
-          <div className="account-menu-name"><strong>{name}</strong><button type="button" className="account-edit-button" aria-label={t('editProfile')} onClick={() => { setOpen(false); navigate('/profile') }}><PencilIcon /></button></div>
+          <strong>{name}</strong>
           <small>{user.email}</small>
         </div>
       </div>
-      <button onClick={() => { setOpen(false); onLogout() }}>{t('signOut')}</button>
+      <button type="button" data-tooltip={t('editProfile')} onClick={() => {
+        setOpen(false)
+        if (window.location.pathname !== '/profile') navigate('/profile', false, { openedProfileFromApp: true })
+      }}>{t('editProfile')}</button>
+      <button type="button" data-tooltip={t('signOut')} onClick={() => { setOpen(false); onLogout() }}>{t('signOut')}</button>
     </div>}
   </div>
 }

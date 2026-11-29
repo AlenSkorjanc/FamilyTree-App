@@ -1,6 +1,7 @@
 package com.familytree.service
 
 import com.familytree.dto.GraphResponse
+import com.familytree.dto.ParentTreeLink
 import com.familytree.mapper.toResponse
 import com.familytree.repository.ParentChildRelationshipRepository
 import com.familytree.repository.PartnershipRepository
@@ -23,15 +24,18 @@ class GraphService(
     }
 
     @Transactional(readOnly = true)
-    fun getPublic(publicShareId: UUID): GraphResponse = graph(treeService.requirePublicTree(publicShareId))
+    fun getPublic(publicShareId: UUID): GraphResponse = graph(treeService.requirePublicTree(publicShareId), includeLinks = false)
 
-    private fun graph(accessible: AccessibleTree): GraphResponse {
+    private fun graph(accessible: AccessibleTree, includeLinks: Boolean = true): GraphResponse {
         val tree = accessible.tree
+        val otherTrees = if (includeLinks) treeService.discoverableTreeIds() - tree.id else emptySet()
         return GraphResponse(
             tree.toResponse(accessible.access),
-            people.findByTreeIdOrderByFirstNameAscLastNameAsc(tree.id).map { it.toResponse() },
+            people.findByTreeIdOrderByFirstNameAscLastNameAsc(tree.id).map { it.toResponse(tree.id) },
             parentChildren.findByTreeId(tree.id).map { it.toResponse() },
             partnerships.findByTreeId(tree.id).map { it.toResponse() },
+            if (otherTrees.isEmpty()) emptyList() else parentChildren.findOtherAncestry(tree.id, otherTrees)
+                .map { ParentTreeLink(it.personId, it.treeId, it.treeName) },
         )
     }
 }

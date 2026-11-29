@@ -4,6 +4,8 @@ import com.familytree.domain.PartnershipType
 import com.familytree.domain.RelationshipType
 import com.familytree.domain.AppUser
 import com.familytree.dto.CreateTreeRequest
+import com.familytree.dto.CreateParentTreeRequest
+import com.familytree.dto.ParentTreeLink
 import com.familytree.dto.CurrentPartnerRequest
 import com.familytree.dto.ParentChildRequest
 import com.familytree.dto.PartnershipRequest
@@ -13,8 +15,10 @@ import com.familytree.exception.ConflictException
 import com.familytree.exception.NotFoundException
 import com.familytree.repository.FamilyTreeRepository
 import com.familytree.repository.AppUserRepository
+import com.familytree.repository.PersonRepository
 import com.familytree.service.GraphService
 import com.familytree.service.PersonService
+import com.familytree.service.ParentTreeService
 import com.familytree.service.PhotoStorageService
 import com.familytree.service.RelationshipService
 import com.familytree.service.TreeService
@@ -33,6 +37,7 @@ import org.springframework.mock.web.MockMultipartFile
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.security.oauth2.jwt.Jwt
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
 import org.testcontainers.postgresql.PostgreSQLContainer
@@ -52,6 +57,9 @@ class FamilyTreeIntegrationTests @Autowired constructor(
     private val photos: PhotoStorageService,
     private val treeRepository: FamilyTreeRepository,
     private val userRepository: AppUserRepository,
+    private val parentTrees: ParentTreeService,
+    private val personRepository: PersonRepository,
+    private val transactionTemplate: TransactionTemplate,
 ) {
     companion object {
         @Container
@@ -97,6 +105,16 @@ class FamilyTreeIntegrationTests @Autowired constructor(
     }
 
     @Test
+    fun `person search binds names with punctuation and stays scoped to its tree`() {
+        val first = trees.create(CreateTreeRequest("First family"))
+        val second = trees.create(CreateTreeRequest("Second family"))
+        val person = people.create(first.id, PersonRequest("Anne", lastName = "O'Neil"))
+        people.create(second.id, PersonRequest("Sean", lastName = "O'Neil"))
+        people.create(first.id, PersonRequest("Anne", lastName = "Jordan"))
+        assertEquals(listOf(person.id), people.list(first.id, "O'Neil").map { it.id })
+    }
+
+    @Test
     fun `creates edits searches and deletes a person`() {
         val tree = trees.create(CreateTreeRequest("Test"))
         val anna = people.create(tree.id, PersonRequest(firstName = "Anna"))
@@ -105,6 +123,154 @@ class FamilyTreeIntegrationTests @Autowired constructor(
         assertEquals(listOf(anna.id), people.list(tree.id, "nov").map { it.id })
         people.delete(tree.id, anna.id)
         assertThrows<NotFoundException> { people.get(tree.id, anna.id) }
+    }
+
+    @Test
+    fun `separate parent tree reuses the canonical person partner and children`() {
+        val source = trees.create(CreateTreeRequest("Original"))
+        val simon = people.create(source.id, PersonRequest("Simon", birthDate = LocalDate.parse("1990-01-01")))
+        val partner = people.create(source.id, PersonRequest("Partner"))
+        val child = people.create(source.id, PersonRequest("Child"))
+        relationships.createPartnership(source.id, PartnershipRequest(simon.id, partner.id, isCurrent = true))
+        relationships.createParentChild(source.id, ParentChildRequest(simon.id, child.id))
+        relationships.createParentChild(source.id, ParentChildRequest(partner.id, child.id))
+
+        val branch = parentTrees.create(source.id, simon.id, CreateParentTreeRequest("Žerjav", parent = PersonRequest("New parent", birthDate = LocalDate.parse("1970-01-01"))))
+        val newGraph = graph.get(branch.id)
+        val parent = newGraph.people.single { it.firstName == "New parent" }
+        assertEquals(setOf(simon.id, partner.id, child.id, parent.id), newGraph.people.map { it.id }.toSet())
+        assertTrue(newGraph.people.all { it.treeId == branch.id })
+        assertEquals(4, personRepository.count())
+        assertEquals(1, newGraph.partnerships.size)
+        assertTrue(newGraph.partnerships.single().isCurrent)
+        assertEquals(3, newGraph.parentChildRelationships.size)
+        assertEquals(listOf(ParentTreeLink(simon.id, branch.id, branch.name)), graph.get(source.id).parentTreeLinks)
+        assertThrows<NotFoundException> { people.get(source.id, parent.id) }
+
+        people.update(branch.id, simon.id, PersonRequest("Edited Simon", birthDate = LocalDate.parse("1991-01-01")))
+        assertEquals("Edited Simon", people.get(source.id, simon.id).firstName)
+        assertEquals("INVALID_BIOLOGICAL_PARENT_DATES", assertThrows<BusinessRuleException> {
+            people.update(source.id, simon.id, PersonRequest("Edited Simon", birthDate = LocalDate.parse("1960-01-01")))
+        }.code)
+
+        people.delete(source.id, simon.id)
+        assertEquals("Edited Simon", people.get(branch.id, simon.id).firstName)
+        assertEquals(3, graph.get(branch.id).parentChildRelationships.size)
+        trees.delete(branch.id)
+        assertEquals(setOf(partner.id, child.id), personRepository.findAll().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `opening a new parent branch seeds the immediate family without changing the original tree`() {
+        val source = trees.create(CreateTreeRequest("Original"))
+        val person = people.create(source.id, PersonRequest("Person"))
+        val partner = people.create(source.id, PersonRequest("Partner"))
+        val child = people.create(source.id, PersonRequest("Child"))
+        val partnerParent = people.create(source.id, PersonRequest("Partner's parent"))
+        relationships.createPartnership(source.id, PartnershipRequest(person.id, partner.id, isCurrent = true))
+        relationships.createParentChild(source.id, ParentChildRequest(person.id, child.id))
+        relationships.createParentChild(source.id, ParentChildRequest(partnerParent.id, partner.id))
+        val original = graph.get(source.id)
+
+        val branch = parentTrees.create(source.id, person.id, CreateParentTreeRequest("Branch", seedOnly = true))
+        val seeded = graph.get(branch.id)
+        assertEquals(original, graph.get(source.id))
+        assertEquals(setOf(person.id, partner.id, child.id), seeded.people.map { it.id }.toSet())
+        assertEquals(4, personRepository.count())
+        assertEquals(child.id, seeded.parentChildRelationships.single().childId)
+        assertTrue(seeded.partnerships.single().isCurrent)
+
+        val parent = people.create(branch.id, PersonRequest("New parent"))
+        relationships.createParentChild(branch.id, ParentChildRequest(parent.id, person.id))
+        assertThrows<NotFoundException> { people.get(source.id, parent.id) }
+        assertEquals(listOf(ParentTreeLink(person.id, branch.id, branch.name)), graph.get(source.id).parentTreeLinks)
+    }
+
+    @Test
+    fun `move to an existing tree merges ancestor relationships and only detaches the selected branch`() {
+        val source = trees.create(CreateTreeRequest("Source"))
+        val destination = trees.create(CreateTreeRequest("Destination"))
+        val unrelatedTree = trees.create(CreateTreeRequest("Unrelated"))
+        val child = people.create(source.id, PersonRequest("Child"))
+        val sibling = people.create(source.id, PersonRequest("Sibling"))
+        val parent = people.create(source.id, PersonRequest("Parent"))
+        val grandparent = people.create(source.id, PersonRequest("Grandparent"))
+        val destinationParent = people.create(destination.id, PersonRequest("Existing parent"))
+        transactionTemplate.executeWithoutResult { personRepository.addMembership(destination.id, child.id) }
+        relationships.createParentChild(destination.id, ParentChildRequest(destinationParent.id, child.id))
+        relationships.createParentChild(source.id, ParentChildRequest(parent.id, child.id))
+        relationships.createParentChild(source.id, ParentChildRequest(parent.id, sibling.id))
+        relationships.createParentChild(source.id, ParentChildRequest(grandparent.id, parent.id))
+
+        assertEquals(listOf(destination.id), parentTrees.destinations(source.id, child.id).map { it.id })
+        assertThrows<NotFoundException> { parentTrees.move(source.id, child.id, unrelatedTree.id) }
+        parentTrees.move(source.id, child.id, destination.id)
+
+        assertEquals(5L, personRepository.count())
+        assertEquals(setOf(child.id, parent.id, grandparent.id, destinationParent.id), graph.get(destination.id).people.map { it.id }.toSet())
+        assertEquals(setOf(parent.id, destinationParent.id), graph.get(destination.id).parentChildRelationships
+            .filter { it.childId == child.id }.map { it.parentId }.toSet())
+        val original = graph.get(source.id)
+        assertTrue(original.parentChildRelationships.none { it.childId == child.id })
+        assertTrue(original.people.any { it.id == parent.id })
+        assertEquals(listOf(ParentTreeLink(child.id, destination.id, destination.name)), original.parentTreeLinks)
+    }
+
+    @Test
+    fun `move to an existing tree rolls back if the combined ancestry would cycle`() {
+        val source = trees.create(CreateTreeRequest("Source"))
+        val destination = trees.create(CreateTreeRequest("Destination"))
+        val child = people.create(source.id, PersonRequest("Child"))
+        val parent = people.create(source.id, PersonRequest("Parent"))
+        val grandparent = people.create(source.id, PersonRequest("Grandparent"))
+        transactionTemplate.executeWithoutResult {
+            personRepository.addMembership(destination.id, child.id)
+            personRepository.addMembership(destination.id, parent.id)
+        }
+        relationships.createParentChild(destination.id, ParentChildRequest(child.id, parent.id))
+        relationships.createParentChild(source.id, ParentChildRequest(parent.id, child.id))
+        relationships.createParentChild(source.id, ParentChildRequest(grandparent.id, parent.id))
+
+        assertEquals("ANCESTRY_CYCLE", assertThrows<BusinessRuleException> {
+            parentTrees.move(source.id, child.id, destination.id)
+        }.code)
+        assertEquals(2, graph.get(source.id).parentChildRelationships.size)
+        assertEquals(1, graph.get(destination.id).parentChildRelationships.size)
+        assertThrows<NotFoundException> { people.get(destination.id, grandparent.id) }
+    }
+
+    @Test
+    fun `move detaches the selected ancestry and keeps ancestors that are still used in the original tree`() {
+        val source = trees.create(CreateTreeRequest("Original"))
+        val person = people.create(source.id, PersonRequest("Person"))
+        val sibling = people.create(source.id, PersonRequest("Sibling"))
+        val sharedParent = people.create(source.id, PersonRequest("Shared parent"))
+        val exclusiveParent = people.create(source.id, PersonRequest("Exclusive parent"))
+        val grandparent = people.create(source.id, PersonRequest("Grandparent"))
+        relationships.createParentChild(source.id, ParentChildRequest(sharedParent.id, person.id))
+        relationships.createParentChild(source.id, ParentChildRequest(sharedParent.id, sibling.id))
+        relationships.createParentChild(source.id, ParentChildRequest(exclusiveParent.id, person.id))
+        relationships.createParentChild(source.id, ParentChildRequest(grandparent.id, exclusiveParent.id))
+
+        val branch = parentTrees.create(source.id, person.id, CreateParentTreeRequest("Parents"))
+        val original = graph.get(source.id)
+        val destination = graph.get(branch.id)
+        assertEquals(setOf(person.id, sibling.id, sharedParent.id), original.people.map { it.id }.toSet())
+        assertEquals(sibling.id, original.parentChildRelationships.single().childId)
+        assertEquals(listOf(ParentTreeLink(person.id, branch.id, branch.name)), original.parentTreeLinks)
+        assertEquals(setOf(person.id, sharedParent.id, exclusiveParent.id, grandparent.id), destination.people.map { it.id }.toSet())
+        assertEquals(3, destination.parentChildRelationships.size)
+    }
+
+    @Test
+    fun `invalid new parent rolls back the separate tree and the new person`() {
+        val source = trees.create(CreateTreeRequest("Original"))
+        val person = people.create(source.id, PersonRequest("Person", birthDate = LocalDate.parse("1990-01-01")))
+        assertThrows<BusinessRuleException> {
+            parentTrees.create(source.id, person.id, CreateParentTreeRequest("Invalid", parent = PersonRequest("Parent", birthDate = LocalDate.parse("2010-01-01"))))
+        }
+        assertEquals(listOf(source.id), trees.list().map { it.id })
+        assertEquals(1, personRepository.count())
     }
 
     @Test

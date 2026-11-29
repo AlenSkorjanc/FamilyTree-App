@@ -10,6 +10,7 @@ import org.springframework.http.MediaType
 import org.springframework.stereotype.Service
 import org.springframework.web.multipart.MultipartFile
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.UUID
@@ -54,9 +55,11 @@ class PhotoStorageService(
     }
 
     fun load(filename: String): StoredPhoto {
-        if (!filename.matches(Regex("^[a-f0-9-]+\\.(jpg|png|webp|gif)$"))) throw BusinessRuleException("Invalid photo filename")
+        if (!uploadsEnabled || !filename.matches(Regex("^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\\.(jpg|png|webp|gif)$"))) {
+            throw NotFoundException("Photo was not found")
+        }
         val path = root.resolve(filename).normalize()
-        if (!path.startsWith(root) || !Files.isRegularFile(path)) throw NotFoundException("Photo was not found")
+        if (!path.startsWith(root) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) throw NotFoundException("Photo was not found")
         val mediaType = when (path.fileName.toString().substringAfterLast('.')) {
             "jpg" -> MediaType.IMAGE_JPEG
             "png" -> MediaType.IMAGE_PNG
@@ -68,7 +71,7 @@ class PhotoStorageService(
 
     private fun hasValidSignature(file: MultipartFile, extension: String): Boolean {
         val header = ByteArray(12)
-        val size = file.inputStream.use { it.read(header) }
+        val size = file.inputStream.use { it.readNBytes(header, 0, header.size) }
         if (size < 6) return false
         return when (extension) {
             "jpg" -> header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte()

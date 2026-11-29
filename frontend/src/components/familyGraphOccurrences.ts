@@ -1,5 +1,4 @@
 import type { FamilyGraph, ParentChildRelationship, Partnership, UUID } from '../types'
-import { sharedParentFamilies } from './familyGraphEdges'
 
 export type VisualOccurrenceContext = 'PRIMARY' | 'PARTNERSHIP'
 
@@ -39,7 +38,7 @@ export function findVisualGraphOccurrences(graph: FamilyGraph): VisualGraphOccur
   partnerships.forEach((partnership) => assertCanonicalPerson(personIds, partnership.person1Id, partnership.id))
   partnerships.forEach((partnership) => assertCanonicalPerson(personIds, partnership.person2Id, partnership.id))
 
-  const ancestryRanks = canonicalAncestryRanks(people.map((person) => person.id), relationships)
+  const ancestryRanks = canonicalAncestryRanks(people.map((person) => person.id), relationships, partnerships)
   const canonicalRanks = alignAncestryComponentsForPartnerships(people.map((person) => person.id), relationships, partnerships, ancestryRanks)
   const occurrences = new Map<string, VisualPersonOccurrence>()
   people.forEach((person) => occurrences.set(person.id, {
@@ -56,31 +55,8 @@ export function findVisualGraphOccurrences(graph: FamilyGraph): VisualGraphOccur
   }
 
   const partnershipEndpoints = partnershipOccurrenceEndpoints(partnerships, canonicalRanks, ensureAlias)
-  const stableGraph = { ...graph, parentChildRelationships: relationships, partnerships }
-  const sharedFamilies = sharedParentFamilies(stableGraph, partnershipEndpoints)
-  const sharedRelationshipIds = new Set(sharedFamilies.flatMap((family) => family.children.flatMap((child) => child.relationships.map((relationship) => relationship.id))))
-  const relationshipEndpoints = new Map<UUID, RenderedRelationshipEndpoints>()
-
-  relationships.forEach((relationship) => {
-    if (sharedRelationshipIds.has(relationship.id)) return
-    relationshipEndpoints.set(relationship.id, { sourceId: relationship.parentId, targetId: relationship.childId })
-  })
-
-  sharedFamilies.forEach((family) => {
-    const partnerOccurrences = partnershipEndpoints.get(family.partnership.id)
-    if (!partnerOccurrences) return
-    const familyRank = occurrenceRank(occurrences, partnerOccurrences.sourceId)
-    family.children.forEach((child) => {
-      const childRank = canonicalRanks.get(child.childId) ?? familyRank + 1
-      if (childRank <= familyRank) throw new Error(`Family ${family.partnership.id} cannot place child ${child.childId} below its parents`)
-      child.relationships.forEach((relationship) => {
-        const sourceId = relationship.parentId === family.partnership.person1Id
-          ? partnerOccurrences.sourceId
-          : partnerOccurrences.targetId
-        relationshipEndpoints.set(relationship.id, { sourceId, targetId: child.childId })
-      })
-    })
-  })
+  const relationshipEndpoints = new Map(relationships.map(({ id, parentId, childId }) =>
+    [id, { sourceId: parentId, targetId: childId }]))
 
   const occurrenceDegrees = relationshipDegrees(occurrences.keys(), relationshipEndpoints, partnershipEndpoints)
   const canonicalDegrees = canonicalRelationshipDegrees(people.map((person) => person.id), relationships, partnerships)
@@ -179,28 +155,85 @@ export function validateVisualGraphPositions(
   })
 }
 
-function canonicalAncestryRanks(personIds: UUID[], relationships: ParentChildRelationship[]): Map<UUID, number> {
-  const outgoing = new Map(personIds.map((personId) => [personId, [] as UUID[]]))
-  const indegree = new Map(personIds.map((personId) => [personId, 0]))
+function canonicalAncestryRanks(personIds: UUID[], relationships: ParentChildRelationship[], partnerships: Partnership[]): Map<UUID, number> {
+  const outgoing = new Map(personIds.map((id) => [id, new Set<UUID>()]))
+  const incoming = new Map(personIds.map((id) => [id, new Set<UUID>()]))
   relationships.forEach((relationship) => {
-    outgoing.get(relationship.parentId)?.push(relationship.childId)
-    indegree.set(relationship.childId, (indegree.get(relationship.childId) ?? 0) + 1)
+    outgoing.get(relationship.parentId)?.add(relationship.childId)
+    incoming.get(relationship.childId)?.add(relationship.parentId)
   })
-  outgoing.forEach((children) => children.sort())
-  const ranks = new Map(personIds.map((personId) => [personId, 0]))
-  const pending = personIds.filter((personId) => indegree.get(personId) === 0).sort()
-  let processed = 0
-  while (pending.length) {
-    const personId = pending.shift()!
-    processed += 1
+  const groups = new Map(personIds.map((id) => [id, id]))
+  const find = disjointSetFinder(groups)
+  const parentsByChild = new Map<UUID, UUID[]>()
+  relationships.forEach(({ parentId, childId }) => {
+    const parents = parentsByChild.get(childId) ?? []
+    parents.push(parentId)
+    parentsByChild.set(childId, parents)
+  })
+  const pairKey = (first: UUID, second: UUID) => [first, second].sort().join(':')
+  const coParents = new Map<string, { first: UUID; second: UUID; priority: number }>()
+  const priorities = new Map<string, number>()
+  partnerships.forEach(({ person1Id, person2Id, isCurrent }) => {
+    const key = pairKey(person1Id, person2Id)
+    priorities.set(key, Math.max(priorities.get(key) ?? 0, isCurrent ? 2 : 1))
+  })
+  parentsByChild.forEach((parents) => {
+    if (parents.length !== 2) return
+    const [first, second] = parents.sort()
+    const key = pairKey(first, second)
+    coParents.set(key, { first, second, priority: priorities.get(key) ?? 0 })
+  })
+
+  // Group co-parents when a shared generation preserves every ancestry edge.
+  // Checking the already-contracted graph also catches conflicts between two family groups.
+  const orderedPairs = [...coParents.values()].sort((a, b) =>
+    b.priority - a.priority || a.first.localeCompare(b.first) || a.second.localeCompare(b.second))
+  for (const { first, second } of orderedPairs) {
+    const keep = find(first)
+    const merge = find(second)
+    if (keep === merge || reachable(outgoing, keep, merge) || reachable(outgoing, merge, keep)) continue
+    groups.set(merge, keep)
+    for (const parent of incoming.get(merge) ?? []) {
+      outgoing.get(parent)?.delete(merge)
+      outgoing.get(parent)?.add(keep)
+      incoming.get(keep)?.add(parent)
+    }
+    for (const child of outgoing.get(merge) ?? []) {
+      incoming.get(child)?.delete(merge)
+      incoming.get(child)?.add(keep)
+      outgoing.get(keep)?.add(child)
+    }
+    outgoing.delete(merge)
+    incoming.delete(merge)
+  }
+
+  const indegree = new Map([...incoming].map(([id, parents]) => [id, parents.size]))
+  const ranks = new Map([...outgoing.keys()].map((id) => [id, 0]))
+  const pending = [...outgoing.keys()].filter((id) => indegree.get(id) === 0)
+  for (let index = 0; index < pending.length; index += 1) {
+    const personId = pending[index]
     for (const childId of outgoing.get(personId) ?? []) {
       ranks.set(childId, Math.max(ranks.get(childId) ?? 0, (ranks.get(personId) ?? 0) + 1))
       indegree.set(childId, (indegree.get(childId) ?? 1) - 1)
-      if (indegree.get(childId) === 0) insertSorted(pending, childId)
+      if (indegree.get(childId) === 0) pending.push(childId)
     }
   }
-  if (processed !== personIds.length) throw new Error('Canonical parent-child relationships contain a cycle')
-  return ranks
+  if (pending.length !== outgoing.size) throw new Error('Canonical parent-child relationships contain a cycle')
+  return new Map(personIds.map((id) => [id, ranks.get(find(id)) ?? 0]))
+}
+
+function reachable(outgoing: Map<UUID, Set<UUID>>, start: UUID, target: UUID): boolean {
+  const pending = [start]
+  const visited = new Set(pending)
+  while (pending.length) {
+    for (const child of outgoing.get(pending.pop()!) ?? []) {
+      if (child === target) return true
+      if (visited.has(child)) continue
+      visited.add(child)
+      pending.push(child)
+    }
+  }
+  return false
 }
 
 function alignAncestryComponentsForPartnerships(
@@ -440,12 +473,6 @@ function preferredOccurrences(
   }))
 }
 
-function occurrenceRank(occurrences: Map<string, VisualPersonOccurrence>, occurrenceId: string): number {
-  const rank = occurrences.get(occurrenceId)?.rank
-  if (rank === undefined) throw new Error(`Missing visual occurrence ${occurrenceId}`)
-  return rank
-}
-
 function requiredRank(ranks: Map<string, number>, occurrenceId: string): number {
   const rank = ranks.get(occurrenceId)
   if (rank === undefined) throw new Error(`Missing rank for visual occurrence ${occurrenceId}`)
@@ -462,10 +489,4 @@ function compareRelationships(first: ParentChildRelationship, second: ParentChil
 
 function comparePartnerships(first: Partnership, second: Partnership) {
   return first.id.localeCompare(second.id)
-}
-
-function insertSorted(values: UUID[], value: UUID) {
-  const index = values.findIndex((candidate) => candidate > value)
-  if (index < 0) values.push(value)
-  else values.splice(index, 0, value)
 }

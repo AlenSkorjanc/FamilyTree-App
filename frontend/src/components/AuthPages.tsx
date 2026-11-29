@@ -1,9 +1,9 @@
+import { useToast } from './Toast'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { navigate, safeReturnTarget, useAuth } from '../auth'
 import { ApiRequestError, authApi, socialLoginUrl, type AuthProviders } from '../authClient'
-import { LanguageSelect } from './AppHeader'
 import { useI18n } from '../i18n'
-import { AppLogo } from './AppLogo'
+import { SiteHeader } from './SiteHeader'
 
 export function LoginPage() {
   const { t } = useI18n()
@@ -80,24 +80,42 @@ export function RegisterPage() {
 }
 
 export function VerificationSentPage() {
+  const showToast = useToast()
   const { t } = useI18n()
   const email = new URLSearchParams(window.location.search).get('email') ?? ''
   const [busy, setBusy] = useState(false)
-  const [sent, setSent] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const resend = async () => {
     if (!email) return
     setBusy(true); setError(null)
-    try { await authApi.resendVerification(email); setSent(true) }
+    try { await authApi.resendVerification(email); showToast(t('verificationResent')) }
     catch (caught) { setError(authError(caught, t('emailSendFailed'))) }
     finally { setBusy(false) }
   }
-  return <AuthLayout><h1>{t('checkEmail')}</h1><p>{t('verificationSentHelp')}</p>{email && <p className="auth-email-value">{email}</p>}{sent && <p className="auth-success" role="status">{t('verificationResent')}</p>}{error && <p className="auth-error" role="alert">{error}</p>}<div className="auth-page-actions"><button type="button" className="quiet" disabled={busy || !email} onClick={() => void resend()}>{busy ? t('sending') : t('resendEmail')}</button><button type="button" className="primary" onClick={() => navigate('/login')}>{t('backToLogin')}</button></div></AuthLayout>
+  return <AuthLayout><h1>{t('checkEmail')}</h1><p>{t('verificationSentHelp')}</p>{email && <p className="auth-email-value">{email}</p>}{error && <p className="auth-error" role="alert">{error}</p>}<div className="auth-page-actions"><button type="button" className="quiet" disabled={busy || !email} onClick={() => void resend()}>{busy ? t('sending') : t('resendEmail')}</button><button type="button" className="primary" onClick={() => navigate('/login')}>{t('backToLogin')}</button></div></AuthLayout>
+}
+
+function useEmailActionToken() {
+  const [token] = useState(() => {
+    const url = new URL(window.location.href)
+    return new URLSearchParams(url.hash.slice(1)).get('token') ?? url.searchParams.get('token') ?? ''
+  })
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    const fragment = new URLSearchParams(url.hash.slice(1))
+    if (url.searchParams.has('token') || fragment.has('token')) {
+      url.searchParams.delete('token')
+      fragment.delete('token')
+      url.hash = fragment.toString()
+      window.history.replaceState(window.history.state, '', url)
+    }
+  }, [])
+  return token
 }
 
 export function VerifyEmailPage() {
   const { t } = useI18n()
-  const token = new URLSearchParams(window.location.search).get('token') ?? ''
+  const token = useEmailActionToken()
   const [state, setState] = useState<'ready' | 'busy' | 'success' | 'error'>(token ? 'ready' : 'error')
   const [error, setError] = useState<string | null>(token ? null : t('invalidVerificationLink'))
   const verify = async () => {
@@ -109,6 +127,7 @@ export function VerifyEmailPage() {
 }
 
 export function ForgotPasswordPage() {
+  const showToast = useToast()
   const { t } = useI18n()
   const [email, setEmail] = useState('')
   const [busy, setBusy] = useState(false)
@@ -116,17 +135,17 @@ export function ForgotPasswordPage() {
   const [error, setError] = useState<string | null>(null)
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError(null)
-    try { await authApi.forgotPassword(email); setSent(true) }
+    try { await authApi.forgotPassword(email); setSent(true); showToast(t('resetEmailSent')) }
     catch (caught) { setError(authError(caught, t('emailSendFailed'))) }
     finally { setBusy(false) }
   }
-  return <AuthLayout><h1>{t('forgotPassword')}</h1><p>{t('forgotPasswordHelp')}</p>{sent ? <><p className="auth-success" role="status">{t('resetEmailSent')}</p><div className="auth-page-actions"><button type="button" className="primary" onClick={() => navigate('/login')}>{t('backToLogin')}</button></div></> : <form className="auth-form" onSubmit={submit}><label>{t('email')}<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>{error && <p className="auth-error" role="alert">{error}</p>}<button className="primary" disabled={busy}>{busy ? t('sending') : t('sendResetEmail')}</button></form>}</AuthLayout>
+  return <AuthLayout><h1>{t(sent ? 'checkEmail' : 'forgotPassword')}</h1>{!sent && <p>{t('forgotPasswordHelp')}</p>}{sent ? <><div className="auth-page-actions"><button type="button" className="primary" onClick={() => navigate('/login')}>{t('backToLogin')}</button></div></> : <form className="auth-form" onSubmit={submit}><label>{t('email')}<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>{error && <p className="auth-error" role="alert">{error}</p>}<button className="primary" disabled={busy}>{busy ? t('sending') : t('sendResetEmail')}</button></form>}</AuthLayout>
 }
 
 export function ResetPasswordPage() {
   const { t } = useI18n()
   const { logout } = useAuth()
-  const token = new URLSearchParams(window.location.search).get('token') ?? ''
+  const token = useEmailActionToken()
   const [password, setPassword] = useState('')
   const [repeatPassword, setRepeatPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -152,12 +171,18 @@ export function OAuthCallbackPage() {
     if (isAuthenticated) { navigate('/', true); return }
     void restore().then((success) => success ? navigate('/', true) : setFailed(true))
   }, [isAuthenticated, isLoading, restore])
-  return <div className="center-message">{failed ? <><p className="error">{t('oauthFailed')}</p><button className="primary" onClick={() => navigate('/login', true)}>{t('backToLogin')}</button></> : t('completingSignIn')}</div>
+  return <AuthLayout>{failed ? <>
+    <p className="error">{t('oauthFailed')}</p>
+    <div className="auth-page-actions"><button className="primary" onClick={() => navigate('/login', true)}>{t('backToLogin')}</button></div>
+  </> : <p role="status">{t('completingSignIn')}</p>}</AuthLayout>
 }
 
 function AuthLayout({ children }: { children: ReactNode }) {
   const { t } = useI18n()
-  return <main className="auth-page"><header className="auth-header"><button type="button" className="brand app-brand-lockup app-home-link" onClick={() => navigate('/')} aria-label={t('home')}><AppLogo className="header-logo" /><span>{t('appName')}</span></button></header><div className="auth-navigation"><button type="button" className="quiet auth-home" onClick={() => navigate('/')}>{t('home')}</button><LanguageSelect /></div><section className="auth-card">{children}</section></main>
+  return <main className="auth-page">
+    <SiteHeader action={<button type="button" className="quiet" data-tooltip={t('home')} onClick={() => navigate('/')}>{t('home')}</button>} />
+    <section className="auth-card">{children}</section>
+  </main>
 }
 
 function SocialButtons({ providers }: { providers: AuthProviders | null }) {

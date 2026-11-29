@@ -1,11 +1,15 @@
 import type { FamilyGraph, UUID } from '../types'
 import type { PersonFlowNode } from './PersonNode'
 import { NODE_HEIGHT, NODE_WIDTH } from './familyGraphLayout'
-import { sharedFamilyEdgeId, sharedFamilyTrunkEdgeId, sharedParentFamilies } from './familyGraphEdges'
+import { sharedFamilyEdgeId, sharedFamilyTrunkEdgeId, type SharedParentFamily } from './familyGraphEdges'
 
-export function mobileFocusedViewport(nodeCenter: { x: number; y: number }, viewportWidth: number, viewportHeight: number) {
-  const zoom = 1
-  const visibleAreaCenterY = Math.max(NODE_HEIGHT / 2 + 12, viewportHeight / 4)
+export function mobileFocusedViewport(nodeCenter: { x: number; y: number }, viewportWidth: number, visibleHeight: number, graphScale = 1, showActions = false) {
+  const actionHeight = showActions ? 56 * graphScale : 0
+  const zoom = Math.max(0.08 / Math.max(1, graphScale), Math.min(1,
+    (viewportWidth - 24) / (NODE_WIDTH * graphScale),
+    (visibleHeight - 48) / (NODE_HEIGHT * graphScale + actionHeight),
+  ))
+  const visibleAreaCenterY = (visibleHeight - actionHeight * zoom) / 2
   return { x: viewportWidth / 2 - nodeCenter.x * zoom, y: visibleAreaCenterY - nodeCenter.y * zoom, zoom }
 }
 
@@ -13,9 +17,13 @@ export function focusedViewportLeftOfDetails(
   nodeCenter: { x: number; y: number },
   visibleWidth: number,
   viewportHeight: number,
+  graphScale = 1,
 ) {
   const horizontalPadding = 24
-  const zoom = Math.min(1.25, Math.max(0.08, (visibleWidth - horizontalPadding * 2) / NODE_WIDTH))
+  const zoom = Math.max(0.08 / Math.max(1, graphScale), Math.min(1.25,
+    (visibleWidth - horizontalPadding * 2) / (NODE_WIDTH * graphScale),
+    (viewportHeight - 48) / (NODE_HEIGHT * graphScale),
+  ))
   return {
     x: visibleWidth / 2 - nodeCenter.x * zoom,
     y: viewportHeight / 2 - nodeCenter.y * zoom,
@@ -30,7 +38,7 @@ export function selectPersonOccurrences(nodes: PersonFlowNode[], selectedPersonI
     return {
       ...node,
       selected: isSelected,
-      data: { ...node.data, quickAddEnabled: !(hideQuickAddForSelection && isSelected) },
+      data: { ...node.data, quickAddEnabled: node.data.quickAddEnabled !== false && !(hideQuickAddForSelection && isSelected) },
     }
   })
 }
@@ -104,10 +112,10 @@ function distanceToPath(path: SVGPathElement, clientX: number, clientY: number):
   return Math.min(nearestDistance, distanceAt((start + end) / 2))
 }
 
-export function completeFamilyBranchEdgeIds(edgeIds: readonly string[], graph: FamilyGraph): string[] {
+export function completeFamilyBranchEdgeIds(edgeIds: readonly string[], families: SharedParentFamily[]): string[] {
   const clicked = new Set(edgeIds)
   const completed = new Set(edgeIds)
-  sharedParentFamilies(graph).forEach((family) => {
+  families.forEach((family) => {
     const trunkEdgeId = sharedFamilyTrunkEdgeId(family.partnership.id)
     const partnershipEdgeId = `partner-${family.partnership.id}`
     if (clicked.has(trunkEdgeId)) {
@@ -124,8 +132,8 @@ export function completeFamilyBranchEdgeIds(edgeIds: readonly string[], graph: F
   return [...completed]
 }
 
-export function personIdsForGraphEdges(edgeIds: readonly string[], graph: FamilyGraph): UUID[] {
-  const sharedEdges = new Map(sharedParentFamilies(graph).flatMap((family) => [
+export function personIdsForGraphEdges(edgeIds: readonly string[], graph: FamilyGraph, families: SharedParentFamily[]): UUID[] {
+  const sharedEdges = new Map(families.flatMap((family) => [
     [
       sharedFamilyTrunkEdgeId(family.partnership.id),
       [family.partnership.person1Id, family.partnership.person2Id, ...family.children.map((child) => child.childId)],

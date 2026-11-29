@@ -10,6 +10,8 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 import org.springframework.http.HttpMethod
 import org.springframework.http.MediaType
+import org.springframework.core.env.Environment
+import org.springframework.core.env.Profiles
 import org.springframework.security.config.Customizer.withDefaults
 import org.springframework.security.config.annotation.web.builders.HttpSecurity
 import org.springframework.security.config.http.SessionCreationPolicy
@@ -29,11 +31,13 @@ import org.springframework.security.oauth2.jwt.Jwt
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository
 import org.springframework.security.web.SecurityFilterChain
 import org.springframework.security.web.csrf.CsrfFilter
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy
 import org.springframework.web.cors.CorsConfiguration
 import org.springframework.web.cors.CorsConfigurationSource
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource
 import javax.crypto.spec.SecretKeySpec
 import javax.crypto.SecretKey
+import java.security.SecureRandom
 import org.springframework.beans.factory.ObjectProvider
 import com.familytree.security.OAuthLoginFailureHandler
 import com.familytree.security.OAuthLoginSuccessHandler
@@ -45,9 +49,21 @@ class SecurityConfig {
     fun passwordEncoder(): PasswordEncoder = Argon2PasswordEncoder.defaultsForSpringSecurity_v5_8()
 
     @Bean
-    fun jwtSecretKey(properties: AuthProperties): SecretKey {
-        require(properties.jwtSecret.toByteArray().size >= 32) { "JWT_SECRET must contain at least 32 bytes" }
-        return SecretKeySpec(properties.jwtSecret.toByteArray(), "HmacSHA256")
+    fun jwtSecretKey(properties: AuthProperties, environment: Environment): SecretKey {
+        val production = environment.acceptsProfiles(Profiles.of("prod"))
+        val configured = properties.jwtSecret.toByteArray()
+        if (production) {
+            require(properties.refreshCookieSecure) { "Production requires secure authentication cookies" }
+            require(properties.frontendUrl.startsWith("https://")) { "Production requires an HTTPS FRONTEND_URL" }
+            require(!properties.jwtSecret.startsWith("development-only-")) { "Production requires a non-development JWT_SECRET" }
+        }
+        val key = if (!production && properties.jwtSecret.isBlank()) {
+            ByteArray(32).also(SecureRandom()::nextBytes)
+        } else {
+            require(!properties.jwtSecret.isBlank() && configured.size >= 32) { "JWT_SECRET must contain at least 32 bytes" }
+            configured
+        }
+        return SecretKeySpec(key, "HmacSHA256")
     }
 
     @Bean
@@ -70,7 +86,7 @@ class SecurityConfig {
         val configuration = CorsConfiguration().apply {
             allowedOrigins = properties.allowedOrigins
             allowedMethods = listOf("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
-            allowedHeaders = listOf("Authorization", "Content-Type", "Accept")
+            allowedHeaders = listOf("Authorization", "Content-Type", "Accept", "X-Public-Share-Id")
             allowCredentials = true
             maxAge = 3600
         }
@@ -85,9 +101,22 @@ class SecurityConfig {
         clientRegistrations: ObjectProvider<ClientRegistrationRepository>,
         oauthSuccessHandler: OAuthLoginSuccessHandler,
         oauthFailureHandler: OAuthLoginFailureHandler,
+        environment: Environment,
     ): SecurityFilterChain {
         http
             .cors(withDefaults())
+            .headers { headers ->
+                headers.referrerPolicy { it.policy(ReferrerPolicy.NO_REFERRER) }
+                if (environment.acceptsProfiles(Profiles.of("prod"))) {
+                    headers.contentSecurityPolicy {
+                        it.policyDirectives(
+                            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+                                "font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; " +
+                                "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+                        )
+                    }
+                }
+            }
             .csrf { it.ignoringRequestMatchers("/api/**") }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED) }
             .authorizeHttpRequests {

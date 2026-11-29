@@ -12,7 +12,6 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.multipart.MultipartFile
-import java.time.Duration
 import java.util.UUID
 
 @RestController
@@ -31,7 +30,7 @@ class PhotoController(private val photoStorage: PhotoStorageService, private val
         val photo = photoStorage.load(filename)
         return ResponseEntity.ok()
             .contentType(photo.mediaType)
-            .cacheControl(CacheControl.maxAge(Duration.ofDays(30)).cachePublic())
+            .cacheControl(CacheControl.noStore())
             .body(photo.resource)
     }
 }
