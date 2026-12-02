@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import type { Person, PersonInput } from '../types'
 import { useI18n } from '../i18n'
-import { resolvePhotoUrl } from '../api'
+import { PersonAvatar, personGenderTone } from './PersonNode'
 import { DatePicker } from './DatePicker'
 import { ChevronIcon } from './Icons'
 
@@ -19,6 +19,12 @@ export function PersonForm({ person, initialValues, currentPhotoUrl, emailField,
   const [additionalDetailsOpen, setAdditionalDetailsOpen] = useState(() => Boolean(person?.middleName || person?.maidenName || person?.deathDate || person?.deathPlace))
   const { register, control, handleSubmit, watch, formState: { errors } } = useForm<PersonInput>({ defaultValues: person ?? { ...emptyValues, ...initialValues } })
   const birthDate = watch('birthDate')
+  const avatarPerson = {
+    firstName: watch('firstName'),
+    lastName: watch('lastName'),
+    photoUrl: person?.photoUrl ?? currentPhotoUrl ?? null,
+  }
+  const avatarTone = personGenderTone(watch('gender'))
   const normalize = (input: PersonInput): PersonInput => Object.fromEntries(
     Object.entries(input).map(([key, value]) => [key, value === '' ? null : value]),
   ) as unknown as PersonInput
@@ -49,7 +55,7 @@ export function PersonForm({ person, initialValues, currentPhotoUrl, emailField,
           <label>{t('deathPlace')}<input {...register('deathPlace')} /></label>
         </div>}
         <label className="full photo-upload">{t('photo')}
-          {(person?.photoUrl || currentPhotoUrl) && <img src={resolvePhotoUrl(person?.photoUrl ?? currentPhotoUrl ?? '')} alt={t('currentPhoto')} />}
+          {(person || avatarPerson.photoUrl) && <PersonAvatar person={avatarPerson} className={`person-node-${avatarTone}`} />}
           <input type="file" accept=".jpg,.jpeg,.png,.webp,.gif,image/jpeg,image/png,image/webp,image/gif" onChange={(event) => setPhotoFile(event.target.files?.[0])} />
           <small>{t('photoHelp')}</small>
         </label>

@@ -139,7 +139,7 @@ button:disabled { opacity: .55; cursor: default; }
 .empty-tree p { margin: 0 0 20px; }
 .empty-avatar { width: 64px; height: 64px; display: grid; place-content: center; border-radius: 50%; background: #dce7df; color: #315943; }
 .empty-avatar .app-icon { width: 30px; height: 30px; }
-.person-node { --node-bg: #fffefa; --node-border: #dfe3dc; --node-accent: #587464; --node-ring: #bcd4c4; --avatar-bg: #dfe9e1; --avatar-fg: #426550; position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: .55rem; background: var(--node-bg); border: 1px solid var(--node-border); border-radius: 15px; padding: 1rem .67rem .78rem; box-shadow: 0 5px 15px #3a4a4020; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.person-node { --node-bg: #fffefa; --node-border: #dfe3dc; --node-accent: #587464; --node-ring: #bcd4c4; position: relative; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: .55rem; background: var(--node-bg); border: 1px solid var(--node-border); border-radius: 15px; padding: 1rem .67rem .78rem; box-shadow: 0 5px 15px #3a4a4020; transition: border-color .15s, box-shadow .15s, transform .15s; }
 .person-node-male { --node-bg: #f6faff; --node-border: #d5e2ec; --node-accent: #52748b; --node-ring: #bfd5e4; --avatar-bg: #dceaf4; --avatar-fg: #41677f; }
 .person-node-female { --node-bg: #fff7f8; --node-border: #ead7dc; --node-accent: #98606b; --node-ring: #e7c5cc; --avatar-bg: #f2dfe3; --avatar-fg: #85525d; }
 .person-node:hover { transform: translateY(-1px); box-shadow: 0 8px 20px #3a4a4028; }
@@ -149,7 +149,7 @@ button:disabled { opacity: .55; cursor: default; }
 .person-node-joined-right { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .person-alias-badge { position: absolute; top: 7px; right: 8px; display: inline-flex; align-items: center; gap: 3px; color: var(--node-accent); font-size: 0.6875rem; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
 .person-alias-badge .app-icon { width: 10px; height: 10px; stroke-width: 2; }
-.avatar { width: 82px; height: 82px; flex: 0 0 82px; overflow: hidden; border-radius: 50%; background: var(--avatar-bg); color: var(--avatar-fg); display: grid; place-content: center; font-size: 1.25rem; font-weight: 700; }
+.avatar { width: 82px; height: 82px; flex: 0 0 82px; overflow: hidden; border-radius: 50%; background: var(--avatar-bg, #dfe9e1); color: var(--avatar-fg, #426550); display: grid; place-content: center; font-size: 1.25rem; font-weight: 700; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .person-node > .avatar { width: 4.55rem; height: 4.55rem; flex-basis: 4.55rem; }
 .person-node-copy { width: 100%; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: .28rem; text-align: center; line-height: 1.25; overflow-wrap: anywhere; }
@@ -292,7 +292,7 @@ button:disabled { opacity: .55; cursor: default; }
 .date-picker-months button.selected, .date-picker-years button.selected { border-color: #b9c9bd; background: #e7f0e9; color: var(--color-primary); font-weight: 700; }
 .date-picker-popover > footer { display: flex; justify-content: flex-end; margin-top: 7px; padding-top: 7px; border-top: 1px solid #edf0ec; }
 .date-picker-popover > footer .quiet { min-height: 30px; padding: 4px 7px; font-size: 0.8125rem; }
-.photo-upload img { width: 70px; height: 70px; border-radius: 50%; object-fit: cover; border: 1px solid #dfe4de; margin-bottom: 3px; }
+.photo-upload .avatar { width: 4.55rem; height: 4.55rem; margin-bottom: 3px; }
 .photo-upload input[type="file"] { cursor: pointer; }
 .photo-upload small { color: #87928b; font-weight: 400; }
 .form-grid em { color: #aa4038; font-style: normal; font-weight: 400; }

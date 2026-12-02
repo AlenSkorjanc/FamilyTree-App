@@ -73,7 +73,7 @@ export function PersonNode({ data, selected }: NodeProps<PersonFlowNode>) {
   )
 }
 
-export function PersonAvatar({ person, className = '' }: { person: Person; className?: string }) {
-  const initials = [person.firstName, person.lastName].filter(Boolean).map((name) => name![0]).join('').toUpperCase()
+export function PersonAvatar({ person, className = '' }: { person: Pick<Person, 'firstName' | 'lastName' | 'photoUrl'>; className?: string }) {
+  const initials = [person.firstName, person.lastName].map((name) => name?.[0]).join('').toUpperCase()
   return <div className={`avatar ${className}`}>{person.photoUrl ? <img src={resolvePhotoUrl(person.photoUrl)} alt="" /> : <span>{initials}</span>}</div>
 }
