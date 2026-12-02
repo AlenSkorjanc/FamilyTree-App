@@ -38,11 +38,6 @@ app:
   photo-storage:
     enabled: false
 
-management:
-  health:
-    mail:
-      enabled: false
-
 logging:
   level:
     root: INFO

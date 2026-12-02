@@ -95,9 +95,9 @@ jobs:
             -e ALLOWED_ORIGINS='http://localhost:8080,http://127.0.0.1:8080' \
             -e PHOTO_UPLOADS_ENABLED=false \
             -e MAIL_ENABLED=true \
+            -e MAIL_PROVIDER=mailpit \
             -e MAIL_FROM='qa@example.test' \
-            -e SMTP_HOST=127.0.0.1 \
-            -e SMTP_PORT=1025 \
+            -e MAILPIT_API_URL=http://127.0.0.1:8025/api/v1/send \
             familytree-qa:check
           for i in $(seq 1 100); do
             if curl -fsS http://localhost:8080/actuator/health > /dev/null; then exit 0; fi

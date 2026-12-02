@@ -11,6 +11,10 @@ import org.springframework.web.multipart.MaxUploadSizeExceededException
 
 @RestControllerAdvice
 class ApiExceptionHandler {
+    @ExceptionHandler(EmailDeliveryException::class)
+    fun emailDelivery(ex: EmailDeliveryException, request: HttpServletRequest) =
+        response(HttpStatus.SERVICE_UNAVAILABLE, "EMAIL_DELIVERY_FAILED", ex.message, request)
+
     @ExceptionHandler(NotFoundException::class)
     fun notFound(ex: NotFoundException, request: HttpServletRequest) = response(HttpStatus.NOT_FOUND, ex.code, ex.message, request)
 

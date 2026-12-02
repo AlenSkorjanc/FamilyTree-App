@@ -2,6 +2,7 @@ import { useToast } from './Toast'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { navigate, useAuth } from '../auth'
+import { ApiRequestError } from '../authClient'
 import type { PersonInput } from '../types'
 import { useI18n } from '../i18n'
 import { AccountMenu } from './AccountMenu'
@@ -51,7 +52,7 @@ export function ProfilePage() {
   const save = async (input: PersonInput, photoFile?: File) => {
     setBusy(true); setError(null)
     try { await updateProfile({ ...input, email }, photoFile); showToast(t('profileSaved')) }
-    catch (caught) { setError(caught instanceof Error ? caught.message : t('unexpectedError')) }
+    catch (caught) { setError(caught instanceof ApiRequestError && caught.code === 'EMAIL_DELIVERY_FAILED' ? t('emailSendFailed') : caught instanceof Error ? caught.message : t('unexpectedError')) }
     finally { setBusy(false) }
   }
   const runAccountAction = async () => {
@@ -72,7 +73,7 @@ export function ProfilePage() {
     try {
       await requestPasswordChange(user.hasPassword ? currentPassword : undefined)
       setCurrentPassword(''); showToast(t('passwordEmailSent'))
-    } catch (caught) { setPasswordError(caught instanceof Error ? caught.message : t('unexpectedError')) }
+    } catch (caught) { setPasswordError(caught instanceof ApiRequestError && caught.code === 'EMAIL_DELIVERY_FAILED' ? t('emailSendFailed') : caught instanceof Error ? caught.message : t('unexpectedError')) }
     finally { setPasswordBusy(false) }
   }
 

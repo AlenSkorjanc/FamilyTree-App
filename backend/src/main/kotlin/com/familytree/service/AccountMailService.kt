@@ -3,13 +3,11 @@ package com.familytree.service
 import com.familytree.config.AccountMailProperties
 import com.familytree.config.AuthProperties
 import org.slf4j.LoggerFactory
-import org.springframework.mail.SimpleMailMessage
-import org.springframework.mail.javamail.JavaMailSender
 import org.springframework.stereotype.Service
 
 @Service
 class AccountMailService(
-    private val mailSender: JavaMailSender,
+    private val mailSender: EmailApiSender,
     private val mailProperties: AccountMailProperties,
     private val authProperties: AuthProperties,
 ) {
@@ -32,11 +30,6 @@ class AccountMailService(
             logger.warn("Account email delivery is disabled")
             return
         }
-        mailSender.send(SimpleMailMessage().apply {
-            from = mailProperties.from
-            setTo(to)
-            this.subject = subject
-            text = body
-        })
+        mailSender.send(to, subject, body)
     }
 }

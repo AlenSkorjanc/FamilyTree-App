@@ -39,6 +39,36 @@ Local database defaults are `localhost:5432`, database `family_tree`, and user/p
 
 Stop the database with `docker compose down`. Add `-v` only if you intentionally want to remove the persisted local database volume.
 
+### Email delivery over HTTP
+
+Account verification, password reset, and password-change emails use an HTTP API. `AccountMailService` composes the messages; `EmailApiSender` maps them to the selected provider. Local delivery uses [Mailpit's send API](https://mailpit.axllent.org/docs/usage/sending-messages/):
+
+```dotenv
+MAIL_ENABLED=true
+MAIL_PROVIDER=mailpit
+MAILPIT_API_URL=http://localhost:8025/api/v1/send
+MAIL_FROM=noreply@familytree.local
+MAIL_API_TIMEOUT=5s
+```
+
+Start Mailpit with `docker compose up -d mailpit` and open <http://localhost:8025>. If you change `MAILPIT_WEB_PORT`, update `MAILPIT_API_URL` to match. For an app container on the Compose network, use `http://mailpit:8025/api/v1/send`. The app uses Mailpit's HTTP port; the optional SMTP port exposed by Compose is independent of application delivery.
+
+A Brevo adapter is included for later activation using the [transactional email API](https://developers.brevo.com/reference/send-transac-email):
+
+```dotenv
+MAIL_ENABLED=true
+MAIL_PROVIDER=brevo
+BREVO_API_KEY=your-api-key
+MAIL_FROM=verified-sender@your-domain.example
+FRONTEND_URL=https://your-app.example
+```
+
+Create an API key in Brevo and verify the sender/domain before enabling live delivery. The adapter sends plain text and escaped HTML to `https://api.brevo.com/v3/smtp/email`, with the key only in the `api-key` header. Brevo delivery is tested against its API contract with mocked responses; live delivery requires your credentials. No Brevo key is needed for Mailpit or when `MAIL_ENABLED=false`.
+
+Supply these settings as backend environment variables. A `.env` file is a convenient source for `docker run --env-file .env` or your IDE's environment loader; the backend does not import it automatically. Docker Compose reads `.env` for its own services. Restart the backend after changing its environment, or recreate a container created with `--env-file`.
+
+The API client has a configurable five-second connection/read timeout, does not follow redirects, and does not automatically retry rejected requests. Delivery failures return `503 EMAIL_DELIVERY_FAILED` without exposing provider responses, message bodies, or credentials. `MAIL_ENABLED=false` skips account emails entirely, so users cannot complete email verification through delivered messages. SMTP host/credential settings no longer configure the application's email delivery.
+
 ## Tests and builds
 
 Backend integration tests use a disposable PostgreSQL container:
@@ -53,6 +83,7 @@ Frontend tests and production build:
 
 ```bash
 cd frontend
+npm test
 npm run build
 ```
 
@@ -72,6 +103,8 @@ The frontend obtains a flat graph in one request, lays it out with ELK, and disp
 - `app_user`: local application accounts; password hashes are Argon2id and may be absent for social-only accounts.
 - `user_identity`: Google/Facebook identities stored separately from application users.
 - `refresh_token`: hashes of rotating opaque refresh tokens and their session families.
+- `family_tree_user_access`: per-account tree grants with view or edit permission.
+- `family_tree_public_links`: independently managed public links, each with view or edit permission and an enabled flag.
 - `people`: one canonical row per person. Only `first_name` is required.
 - `family_tree_people`: tree memberships for each person. A parent branch can show the same person, partners, and children in another tree without duplicating their profiles.
 - `parent_child_relationships`: directed edges; new links support **biological** or **adoptive** types and each child can have **at most two parents total**. Legacy step/other rows are kept readable for safe reconciliation but cannot be created or changed into unsupported types.
@@ -89,13 +122,18 @@ Tree owners can add a parent in a separate tree or move an existing parent branc
 | `GET`, `PATCH`, `DELETE` | `/api/trees/{treeId}` | Read, rename, or delete a tree |
 | `POST`, `GET` | `/api/trees/{treeId}/people` | Create/list people; `?search=name` searches |
 | `GET`, `PATCH`, `DELETE` | `/api/trees/{treeId}/people/{personId}` | Person operations |
+| `POST` | `/api/trees/{treeId}/people/selection/remove` | Remove selected people from this tree |
+| `POST` | `/api/trees/{treeId}/people/selection/new-tree` | Create a tree from selected people; optionally remove them from the source |
 | `POST` | `/api/trees/{treeId}/people/{personId}/parent-tree` | Create a separate tree for a parent or move the existing parent branch |
 | `POST`, `GET` | `/api/trees/{treeId}/parent-child-relationships` | Create/list edges; `?personId=` scopes results |
-| `DELETE` | `/api/trees/{treeId}/parent-child-relationships/{id}` | Remove a parent-child edge |
+| `PATCH`, `DELETE` | `/api/trees/{treeId}/parent-child-relationships/{id}` | Change a parent-child relationship type or remove the edge |
 | `POST`, `GET` | `/api/trees/{treeId}/partnerships` | Create/list partnerships; `?personId=` scopes results |
 | `PATCH`, `DELETE` | `/api/trees/{treeId}/partnerships/{id}` | Edit/remove a partnership |
 | `PATCH` | `/api/trees/{treeId}/people/{personId}/current-partner` | Select or clear the person's symmetric current partnership |
 | `GET` | `/api/trees/{treeId}/graph` | Fetch people and all edges in one flat response |
+| `GET`, `PUT` | `/api/trees/{treeId}/sharing` | Read or replace sharing settings; account owner only |
+| `POST` | `/api/trees/{treeId}/sharing/public-links` | Create an enabled view-only public link; account owner only |
+| `GET` | `/api/public/trees/{publicShareId}/graph` | Fetch a graph using an enabled public link and its permissions |
 
 Partnerships are explicit and never inferred from shared children. Selecting a current partner transactionally clears conflicting current partnerships for both people; sending a null partner clears the selection without removing historical relationships. Parent-child links are rejected if they cross trees, duplicate an existing edge, self-link, introduce an ancestry cycle, exceed two parents for a child, or use a new relationship type other than biological/adoptive. The per-tree ancestry lock makes the limit safe across concurrent requests; shared-child copying is transactional, so a rejected child does not partially create a partnership or additional parent links.
 
@@ -103,7 +141,13 @@ Partnerships are explicit and never inferred from shared children. Selecting a c
 
 An account is optional when creating a tree. Guest trees and their complete graph data are stored in PostgreSQL just like account-owned trees; the browser stores only their UUIDs in `localStorage`. An opaque, year-long `HttpOnly`, `SameSite=Lax` guest cookie proves that the same browser may read and change them, so a UUID copied from local storage is not sufficient authorization. After registration or sign-in, the application offers to connect selected guest trees from that browser to the profile. Claiming is explicit and atomically replaces guest ownership with account ownership.
 
-An owner can keep a tree private, grant read-only access to selected existing accounts, or generate an unguessable public read-only URL at `/shared/{uuid}`. Switching back to private revokes both selected-user access and the previous public URL. Only owners and unclaimed guest owners can mutate graph data; selected users and public-link visitors receive a read-only graph.
+An account owner can grant selected existing accounts **view** or **edit** access and create multiple unguessable public URLs at `/shared/{uuid}`. Account grants and public links work independently and can be used together. Each public link has its own view/edit permission and enabled state. New links are immediately saved as enabled, view-only links; permission changes, enabling/disabling, deletions, and account-grant changes take effect when sharing settings are saved. Disabling a link blocks access while preserving its URL for later re-enabling; deleting it revokes that URL.
+
+Visibility is derived from the saved settings: `PUBLIC` when any public link is enabled, `RESTRICTED` when no link is enabled but account grants exist, and `PRIVATE` otherwise. To make a tree private, remove account grants and disable or delete every public link. Guest owners must sign in and claim their tree before configuring sharing.
+
+Viewers can browse the graph. Editors, including visitors using an edit-enabled public link without an account, can create, edit, and remove people and relationships. Renaming or deleting a tree, configuring sharing, and creating a tree from a selection require ownership. Editing a canonical profile shared across multiple trees additionally requires ownership of every linked tree. Public graph responses omit links to other parent trees, and public-link identifiers are exposed only through owner-only sharing settings.
+
+The shared page sends its link ID as `X-Public-Share-Id` when accessing the regular `/api/trees/{treeId}/...` endpoints. The backend checks that the link is enabled, belongs to that tree, and permits the requested operation. `PUT /api/trees/{treeId}/sharing` replaces the account grants and, when supplied, the `publicLinks` list; each link entry contains `id` (omit for a new link), `permission` (`VIEW` or `EDIT`), and `enabled`. Send the previously fetched `publicLinks` as `publicLinkSnapshot` to detect conflicting link changes; a stale snapshot returns `SHARING_LINKS_CHANGED` and requires reloading the settings.
 
 Create an account at `/register` or sign in at `/login`; successful password and social logins use the same local user/session model. The authenticated-user menu shows the current account and provides sign out.
 
@@ -127,7 +171,7 @@ Social buttons remain hidden unless both values for that provider are present. S
 
 Authentication settings and placeholder values are listed in `.env.example`. Local development generates a signing key on startup when `JWT_SECRET` is empty. Production requires a unique signing secret of at least 32 bytes and an HTTPS frontend URL, and uses secure cookies.
 
-Store production signing keys, database credentials, SMTP credentials, and OAuth client secrets in Koyeb Secrets and inject them into the backend environment at runtime. Vite embeds `VITE_*` settings in the browser bundle, so use that prefix only for public values. The pull-request workflow scans commits for secrets without publishing a report containing the matched values.
+Store production signing keys, database credentials, email API keys, and OAuth client secrets in Koyeb Secrets and inject them into the backend environment at runtime. Vite embeds `VITE_*` settings in the browser bundle, so use that prefix only for public values. The pull-request workflow scans commits for secrets without publishing a report containing the matched values.
 
 ## Deployment — Koyeb + Neon
 
@@ -168,13 +212,12 @@ Required production configuration:
 | `REFRESH_TOKEN_TTL` | `30d` |
 | `FRONTEND_URL` | `https://<KOYEB_DOMAIN>` |
 | `ALLOWED_ORIGINS` | `https://<KOYEB_DOMAIN>` |
-| `MAIL_ENABLED` | `true` when SMTP is configured |
-| `SMTP_HOST`, `SMTP_PORT` | SMTP provider connection |
-| `SMTP_USERNAME`, `SMTP_PASSWORD` | SMTP credentials; secrets |
-| `SMTP_AUTH`, `SMTP_STARTTLS` | normally `true` for hosted SMTP |
+| `MAIL_ENABLED` | `true` when the email API is configured |
+| `MAIL_PROVIDER` | `brevo` for live delivery; defaults to `mailpit` locally |
+| `BREVO_API_KEY` | Brevo API key; secret, required for enabled Brevo delivery |
 | `MAIL_FROM` | verified sender address |
 
-Optional values are `DB_MAX_POOL_SIZE` (default `5`), `DB_MIN_IDLE` (default `1`), Google/Facebook credentials, and email token TTL overrides. Do not set `VITE_API_URL`; production always calls the same origin.
+Optional values are `DB_MAX_POOL_SIZE` (default `5`), `DB_MIN_IDLE` (default `1`), `MAIL_API_TIMEOUT` (default `5s`), Google/Facebook credentials, and email token TTL overrides. Do not set `VITE_API_URL`; production always calls the same origin.
 
 ### 3. Configure social callbacks
 
@@ -198,7 +241,7 @@ Keep `FRONTEND_URL=https://<KOYEB_DOMAIN>` so successful OAuth login returns to 
 
 The production profile disables local photo uploads and downloads. Externally hosted HTTPS photo URLs still render. Local development photos are accessible to anyone with the file URL. Production uploads need persistent private object storage with authorization tied to tree access.
 
-Transactional email requires an SMTP provider configured through the variables above. Add rate limits at the platform or gateway for login, registration, password reset, and verification resend. An edit-enabled public link is a credential. Revoke and recreate links issued before the change that restricted their visibility to owners.
+Live transactional email requires the Brevo API key and a verified sender configured through the variables above. Add rate limits at the platform or gateway for login, registration, password reset, and verification resend. An edit-enabled public link is a credential. Revoke and recreate links issued before the change that restricted their visibility to owners.
 
 ### Build and inspect the production image locally
 

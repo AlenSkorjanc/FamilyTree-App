@@ -19,15 +19,6 @@ spring:
     multipart:
       max-file-size: 5MB
       max-request-size: 5MB
-  mail:
-    host: ${SMTP_HOST:localhost}
-    port: ${SMTP_PORT:1025}
-    username: ${SMTP_USERNAME:}
-    password: ${SMTP_PASSWORD:}
-    properties:
-      mail.smtp.auth: ${SMTP_AUTH:false}
-      mail.smtp.starttls.enable: ${SMTP_STARTTLS:false}
-
 server:
   port: ${PORT:8080}
 
@@ -62,6 +53,12 @@ app:
     path: ${PHOTO_STORAGE_PATH:./data/photos}
   mail:
     enabled: ${MAIL_ENABLED:true}
+    provider: ${MAIL_PROVIDER:mailpit}
+    timeout: ${MAIL_API_TIMEOUT:5s}
     from: ${MAIL_FROM:noreply@familytree.local}
+    mailpit:
+      send-url: ${MAILPIT_API_URL:http://localhost:8025/api/v1/send}
+    brevo:
+      api-key: ${BREVO_API_KEY:}
     verification-token-ttl: ${VERIFICATION_TOKEN_TTL:24h}
     password-token-ttl: ${PASSWORD_TOKEN_TTL:30m}

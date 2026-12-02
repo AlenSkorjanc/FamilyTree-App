@@ -200,7 +200,9 @@ function useProviders() {
   return providers
 }
 
-function authError(error: unknown, fallback: string) { return error instanceof ApiRequestError ? error.message : fallback }
+function authError(error: unknown, fallback: string) {
+  return error instanceof ApiRequestError && error.code !== 'EMAIL_DELIVERY_FAILED' ? error.message : fallback
+}
 function oauthErrorMessage(t: ReturnType<typeof useI18n>['t']) {
   const value = new URLSearchParams(window.location.search).get('oauthError')
   if (value === 'account_link_required') return t('accountLinkRequired')
