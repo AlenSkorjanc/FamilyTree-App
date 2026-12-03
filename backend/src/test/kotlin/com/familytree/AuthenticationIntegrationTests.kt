@@ -108,6 +108,7 @@ class AuthenticationIntegrationTests @Autowired constructor(
         assertFalse(stored.emailVerified)
         assertEquals(1, accountActionTokens.count())
         login("person@example.com", "long-password").andExpect(status().isUnauthorized)
+            .andExpect(jsonPath("$.code").value("EMAIL_NOT_VERIFIED"))
 
         val verificationToken = accountTokenService.issue(stored, AccountTokenType.EMAIL_VERIFICATION)
         mockMvc.perform(post("/api/auth/verify-email").contentType(MediaType.APPLICATION_JSON).content("""{"token":"$verificationToken"}"""))

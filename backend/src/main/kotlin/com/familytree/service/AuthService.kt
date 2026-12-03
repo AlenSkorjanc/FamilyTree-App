@@ -63,7 +63,7 @@ class AuthService(
         if (user == null || user.passwordHash == null || !user.enabled || !passwordMatches) {
             throw AuthenticationFailedException()
         }
-        if (!user.emailVerified) throw AuthenticationFailedException("Verify your email address before signing in")
+        if (!user.emailVerified) throw AuthenticationFailedException("Verify your email address before signing in", "EMAIL_NOT_VERIFIED")
         return user
     }
 

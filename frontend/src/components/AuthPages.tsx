@@ -6,12 +6,15 @@ import { useI18n } from '../i18n'
 import { SiteHeader } from './SiteHeader'
 
 export function LoginPage() {
+  const showToast = useToast()
   const { t } = useI18n()
   const { login, isAuthenticated } = useAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(() => oauthErrorMessage(t))
+  const [verificationEmail, setVerificationEmail] = useState<string | null>(null)
+  const [resending, setResending] = useState(false)
   const providers = useProviders()
   const target = safeReturnTarget(new URLSearchParams(window.location.search).get('returnTo'))
 
@@ -19,19 +22,38 @@ export function LoginPage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    setBusy(true); setError(null)
-    try { await login(email, password); navigate(target, true) }
-    catch (caught) { setError(authError(caught, t('signInFailed'))) }
+    if (busy || resending) return
+    const submittedEmail = email.trim()
+    setBusy(true); setError(null); setVerificationEmail(null)
+    try { await login(submittedEmail, password); navigate(target, true) }
+    catch (caught) {
+      if (caught instanceof ApiRequestError && caught.code === 'EMAIL_NOT_VERIFIED') {
+        setError(t('emailNotVerified'))
+        setVerificationEmail(submittedEmail)
+      } else setError(authError(caught, t('signInFailed')))
+    }
     finally { setBusy(false) }
+  }
+
+  const resend = async () => {
+    if (!verificationEmail || busy || resending) return
+    setResending(true)
+    try {
+      await authApi.resendVerification(verificationEmail)
+      setError(t('emailNotVerified'))
+      showToast(t('verificationResent'))
+    } catch (caught) { setError(authError(caught, t('emailSendFailed'))) }
+    finally { setResending(false) }
   }
 
   return <AuthLayout>
     <h1>{t('signIn')}</h1><p>{t('signInHelp')}</p>
     <form className="auth-form" onSubmit={submit}>
-      <label>{t('email')}<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-      <label>{t('password')}<input type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+      <label>{t('email')}<input type="email" autoComplete="email" required disabled={busy || resending} value={email} onChange={(event) => { setEmail(event.target.value); setError(null); setVerificationEmail(null) }} /></label>
+      <label>{t('password')}<input type="password" autoComplete="current-password" required disabled={busy || resending} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
       {error && <p className="auth-error" role="alert">{error}</p>}
-      <button className="primary" disabled={busy}>{busy ? t('signingIn') : t('signIn')}</button>
+      {verificationEmail && <button type="button" className="link-button auth-secondary-link" disabled={busy || resending} onClick={() => void resend()}>{resending ? t('sending') : t('resendVerificationEmail')}</button>}
+      <button className="primary" disabled={busy || resending}>{busy ? t('signingIn') : t('signIn')}</button>
       <button type="button" className="link-button auth-secondary-link" onClick={() => navigate('/forgot-password')}>{t('forgotPassword')}</button>
     </form>
     <SocialButtons providers={providers} />

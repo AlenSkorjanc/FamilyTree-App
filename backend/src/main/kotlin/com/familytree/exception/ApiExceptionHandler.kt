@@ -25,7 +25,8 @@ class ApiExceptionHandler {
     fun invalid(ex: BusinessRuleException, request: HttpServletRequest) = response(HttpStatus.UNPROCESSABLE_ENTITY, ex.code, ex.message, request)
 
     @ExceptionHandler(AuthenticationFailedException::class, AuthenticationRequiredException::class)
-    fun unauthorized(ex: RuntimeException, request: HttpServletRequest) = response(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", ex.message, request)
+    fun unauthorized(ex: RuntimeException, request: HttpServletRequest) =
+        response(HttpStatus.UNAUTHORIZED, if (ex is AuthenticationFailedException) ex.code else "UNAUTHORIZED", ex.message, request)
 
     @ExceptionHandler(AccountLinkRequiredException::class)
     fun accountLinkRequired(ex: AccountLinkRequiredException, request: HttpServletRequest) =

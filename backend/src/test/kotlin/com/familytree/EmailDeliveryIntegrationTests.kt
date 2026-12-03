@@ -8,6 +8,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -115,6 +116,37 @@ class EmailDeliveryIntegrationTests @Autowired constructor(
     }
 
     @Test
+    fun `unverified login can resend verification and only the new link activates the account`() {
+        val email = "resend-email-${UUID.randomUUID()}@example.test"
+        mockMvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON).content(
+            objectMapper.writeValueAsString(mapOf(
+                "email" to email, "password" to "original-password", "firstName" to "Resend", "lastName" to "Email",
+            )),
+        )).andExpect(status().isAccepted)
+        val original = emailBody(email, "Verify your Family Tree email")
+        mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(
+            objectMapper.writeValueAsString(mapOf("email" to email, "password" to "wrong-password")),
+        )).andExpect(status().isUnauthorized).andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
+        mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(
+            objectMapper.writeValueAsString(mapOf("email" to email, "password" to "original-password")),
+        )).andExpect(status().isUnauthorized).andExpect(jsonPath("$.code").value("EMAIL_NOT_VERIFIED"))
+        mockMvc.perform(post("/api/auth/verification/resend").contentType(MediaType.APPLICATION_JSON).content(
+            objectMapper.writeValueAsString(mapOf("email" to email)),
+        )).andExpect(status().isOk)
+        val resent = emailBody(email, "Verify your Family Tree email", excludingBody = original)
+        assertNotEquals(token(original), token(resent))
+        mockMvc.perform(post("/api/auth/verify-email").contentType(MediaType.APPLICATION_JSON).content(
+            objectMapper.writeValueAsString(mapOf("token" to token(original))),
+        )).andExpect(status().isUnauthorized)
+        mockMvc.perform(post("/api/auth/verify-email").contentType(MediaType.APPLICATION_JSON).content(
+            objectMapper.writeValueAsString(mapOf("token" to token(resent))),
+        )).andExpect(status().isOk)
+        mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON).content(
+            objectMapper.writeValueAsString(mapOf("email" to email, "password" to "original-password")),
+        )).andExpect(status().isOk)
+    }
+
+    @Test
     fun `failed delivery returns a safe response and rolls back registration and its verification token`() {
         doThrow(EmailDeliveryException()).`when`(emailSender).send(anyString(), anyString(), anyString())
         val email = "failed-email-${UUID.randomUUID()}@example.test"
@@ -132,14 +164,15 @@ class EmailDeliveryIntegrationTests @Autowired constructor(
     private fun token(body: String): String = Regex("#token=([A-Za-z0-9_-]+)").find(body)?.groupValues?.get(1)
         ?: error("Email is missing its account action link")
 
-    private fun emailBody(email: String, subject: String): String {
+    private fun emailBody(email: String, subject: String, excludingBody: String? = null): String {
         val client = RestClient.create("http://${mailpit.host}:${mailpit.getMappedPort(8025)}")
         repeat(20) {
             val messages = objectMapper.readTree(client.get().uri("/api/v1/messages").retrieve().body(String::class.java))["messages"]
-            val message = messages.firstOrNull { it["Subject"].asText() == subject && it["To"].toString().contains(email) }
-            if (message != null) {
+            val matches = messages.filter { it["Subject"].asText() == subject && it["To"].toString().contains(email) }
+            for (message in matches) {
                 val detail = client.get().uri("/api/v1/message/{id}", message["ID"].asText()).retrieve().body(String::class.java)
-                return objectMapper.readTree(detail)["Text"].asText()
+                val body = objectMapper.readTree(detail)["Text"].asText()
+                if (body != excludingBody) return body
             }
             Thread.sleep(100)
         }
